@@ -225,7 +225,7 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         let info = store.get_process(1).unwrap();
         assert_eq!(info.ppid(), 0);
@@ -237,7 +237,7 @@ mod tests {
         let store = DefaultStore::new(0); // ttl=0 means no expiry
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         assert!(store.get_process(1).is_some());
 
@@ -245,7 +245,7 @@ mod tests {
         let store = DefaultStore::new(1);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         assert!(store.get_process(1).is_some());
         std::thread::sleep(Duration::from_millis(1100));
@@ -257,13 +257,13 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         let store2 = store.clone();
         assert!(store2.get_process(1).is_some());
         store2.insert_process(
             2,
-            ProcessInfo::new("bash".into(), "root".into(), 1, 2, 0,),
+            ProcessInfo::new("bash".into(), "bash".into(), "root".into(), 1, 2, 0),
         );
         assert!(store.get_process(2).is_some());
     }
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(store.len(), 0);
         store.insert_process(
             1,
-            ProcessInfo::new("a".into(), "u".into(), 0, 1, 0,),
+            ProcessInfo::new("a".into(), "a".into(), "u".into(), 0, 1, 0),
         );
         assert_eq!(store.len(), 1);
         assert!(store.contains_key(1));
@@ -287,7 +287,7 @@ mod tests {
         assert!(store.is_empty());
         store.insert_process(
             1,
-            ProcessInfo::new("a".into(), "u".into(), 0, 1, 0,),
+            ProcessInfo::new("a".into(), "a".into(), "u".into(), 0, 1, 0),
         );
         assert!(!store.is_empty());
     }
@@ -297,15 +297,15 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("a".into(), "u".into(), 0, 1, 0,),
+            ProcessInfo::new("a".into(), "a".into(), "u".into(), 0, 1, 0),
         );
         store.insert_process(
             2,
-            ProcessInfo::new("b".into(), "u".into(), 1, 2, 0,),
+            ProcessInfo::new("b".into(), "b".into(), "u".into(), 1, 2, 0),
         );
         store.insert_process(
             3,
-            ProcessInfo::new("c".into(), "u".into(), 1, 3, 0,),
+            ProcessInfo::new("c".into(), "c".into(), "u".into(), 1, 3, 0),
         );
         let mut pids = store.all_pids();
         pids.sort();
@@ -317,7 +317,7 @@ mod tests {
         let store = DefaultStore::new(1);
         store.insert_process(
             1,
-            ProcessInfo::new("a".into(), "u".into(), 0, 1, 0,),
+            ProcessInfo::new("a".into(), "a".into(), "u".into(), 0, 1, 0),
         );
         assert!(store.contains_key(1));
         std::thread::sleep(Duration::from_millis(1100));
@@ -332,11 +332,11 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         store.insert_process(
             2,
-            ProcessInfo::new("bash".into(), "root".into(), 1, 2, 0,),
+            ProcessInfo::new("bash".into(), "bash".into(), "root".into(), 1, 2, 0),
         );
 
         assert_eq!(store.len(), 2);
@@ -353,19 +353,19 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         store.insert_process(
             100,
-            ProcessInfo::new("a".into(), "root".into(), 1, 100, 0,),
+            ProcessInfo::new("a".into(), "a".into(), "root".into(), 1, 100, 0),
         );
         store.insert_process(
             200,
-            ProcessInfo::new("b".into(), "root".into(), 1, 200, 0,),
+            ProcessInfo::new("b".into(), "b".into(), "root".into(), 1, 200, 0),
         );
         store.insert_process(
             300,
-            ProcessInfo::new("c".into(), "root".into(), 100, 300, 0,),
+            ProcessInfo::new("c".into(), "c".into(), "root".into(), 100, 300, 0),
         );
 
         let mut kids = store.children_of(1);
@@ -383,15 +383,15 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         store.insert_process(
             100,
-            ProcessInfo::new("other".into(), "root".into(), 0, 100, 0,),
+            ProcessInfo::new("other".into(), "other".into(), "root".into(), 0, 100, 0),
         );
         store.insert_process(
             200,
-            ProcessInfo::new("child".into(), "root".into(), 100, 200, 0,),
+            ProcessInfo::new("child".into(), "child".into(), "root".into(), 100, 200, 0),
         );
 
         // child 200 is under parent 100
@@ -401,7 +401,7 @@ mod tests {
         // Re-parent 200 from 100 to 1
         store.insert_process(
             200,
-            ProcessInfo::new("child".into(), "root".into(), 1, 200, 0,),
+            ProcessInfo::new("child".into(), "child".into(), "root".into(), 1, 200, 0),
         );
 
         // 200 should be removed from old parent's index
@@ -418,16 +418,16 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         store.insert_process(
             100,
-            ProcessInfo::new("a".into(), "root".into(), 1, 100, 0,),
+            ProcessInfo::new("a".into(), "a".into(), "root".into(), 1, 100, 0),
         );
         // Insert same pid with same ppid again
         store.insert_process(
             100,
-            ProcessInfo::new("a".into(), "root".into(), 1, 100, 0,),
+            ProcessInfo::new("a".into(), "a".into(), "root".into(), 1, 100, 0),
         );
         // Should not duplicate
         assert_eq!(store.children_of(1), vec![100]);
@@ -438,15 +438,15 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         store.insert_process(
             100,
-            ProcessInfo::new("parent".into(), "root".into(), 1, 100, 0,),
+            ProcessInfo::new("parent".into(), "parent".into(), "root".into(), 1, 100, 0),
         );
         store.insert_process(
             200,
-            ProcessInfo::new("child".into(), "root".into(), 100, 200, 0,),
+            ProcessInfo::new("child".into(), "child".into(), "root".into(), 100, 200, 0),
         );
 
         assert_eq!(store.children_of(100), vec![200]);
@@ -468,15 +468,15 @@ mod tests {
         let store = DefaultStore::new(1); // 1 second TTL
         store.insert_process(
             1,
-            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
+            ProcessInfo::new("init".into(), "init".into(), "root".into(), 0, 1, 0),
         );
         store.insert_process(
             100,
-            ProcessInfo::new("parent".into(), "root".into(), 1, 100, 0,),
+            ProcessInfo::new("parent".into(), "parent".into(), "root".into(), 1, 100, 0),
         );
         store.insert_process(
             200,
-            ProcessInfo::new("child".into(), "root".into(), 100, 200, 0,),
+            ProcessInfo::new("child".into(), "child".into(), "root".into(), 100, 200, 0),
         );
 
         assert_eq!(store.children_of(100), vec![200]);
