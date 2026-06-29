@@ -17,16 +17,17 @@
 //! #     fn remove_process(&self, pid: u32) -> Option<ProcessInfo> { None }
 //! #     fn all_pids(&self) -> Vec<u32> { vec![] }
 //! #     fn children_of(&self, pid: u32) -> Vec<u32> { vec![] }
+//! #     fn for_each_child(&self, _pid: u32, _f: &mut dyn FnMut(u32)) {}
 //! # }
 //!
 //! let store = MyStore;
 //!
 //! // Seed from /proc
-//! snapshot(&store);
+//! snapshot(&store).expect("failed to read /proc");
 //!
 //! // Resolve a PID
 //! if let Some(info) = resolve(&store, 1) {
-//!     println!("PID 1: cmd={}, user={}", info.cmd, info.user);
+//!     println!("PID 1: cmd={}, user={}", info.cmd(), info.user());
 //! }
 //!
 //! // Build ancestry chain

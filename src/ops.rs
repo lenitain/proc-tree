@@ -2,31 +2,35 @@
 //!
 //! All functions are generic over [`ProcessStore`] so they work with any storage backend.
 
+use std::fmt::Write;
+
 use crate::traits::ProcessStore;
 use crate::tree::{ExitedProcess, ProcEvent, ProcessLink};
 use crate::types::ProcessInfo;
+
+const UNKNOWN: &str = "unknown";
 
 /// Snapshot all running processes from `/proc`.
 ///
 /// Populates the store. Call once at startup before processing events.
 ///
+/// # Errors
+///
+/// Returns an error if `/proc` cannot be read.
+///
+/// # Example
+///
 /// ```no_run
 /// use proc_tree::{DefaultStore, snapshot, ProcessStore};
 ///
 /// let store = DefaultStore::new(600);
-/// snapshot(&store);
+/// snapshot(&store).expect("failed to read /proc");
 ///
 /// // PID 1 should always exist on Linux
 /// assert!(store.get_process(1).is_some());
 /// ```
-pub fn snapshot(store: &impl ProcessStore) {
-    let dir = match std::fs::read_dir("/proc") {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("[WARNING] proc-tree: cannot read /proc: {e}");
-            return;
-        }
-    };
+pub fn snapshot(store: &impl ProcessStore) -> Result<(), std::io::Error> {
+    let dir = std::fs::read_dir("/proc")?;
     for entry in dir.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
@@ -38,6 +42,7 @@ pub fn snapshot(store: &impl ProcessStore) {
             store.insert_process(pid, info);
         }
     }
+    Ok(())
 }
 
 /// Resolve a PID to its process info.
@@ -48,10 +53,10 @@ pub fn snapshot(store: &impl ProcessStore) {
 /// use proc_tree::{DefaultStore, snapshot, resolve, ProcessStore};
 ///
 /// let store = DefaultStore::new(600);
-/// snapshot(&store);
+/// snapshot(&store).expect("failed to read /proc");
 ///
 /// let info = resolve(&store, 1).unwrap();
-/// assert!(!info.cmd.is_empty());
+/// assert!(!info.cmd().is_empty());
 /// ```
 pub fn resolve(store: &impl ProcessStore, pid: u32) -> Option<ProcessInfo> {
     let info = resolve_process_info(store, pid);
@@ -159,38 +164,42 @@ pub fn handle_event(store: &impl ProcessStore, event: &ProcEvent) -> Option<Exit
         } => {
             store.insert_process(
                 *child_pid,
-                ProcessInfo {
-                    ppid: *parent_pid,
-                    cmd: String::new(),
-                    user: String::new(),
-                    tgid: 0,
-                    start_time_ns: 0,
-                },
+                ProcessInfo::new(
+                    String::new(),
+                    String::new(),
+                    *parent_pid,
+                    0,
+                    0,
+                ),
             );
         }
         ProcEvent::Exec { pid, .. } => {
             let info = crate::proc::parse_proc_entry(*pid).unwrap_or_else(|| {
-                let cmd = "unknown".to_string();
-                ProcessInfo {
-                    ppid: 0,
-                    cmd,
-                    user: "unknown".to_string(),
-                    tgid: 0,
-                    start_time_ns: 0,
-                }
+                ProcessInfo::new(
+                    UNKNOWN.to_string(),
+                    UNKNOWN.to_string(),
+                    0,
+                    0,
+                    0,
+                )
             });
             // Keep start_time_ns from /proc, don't overwrite with event timestamp
             store.insert_process(*pid, info);
         }
         ProcEvent::Exit { pid } => {
             // Orphan children to init (PID 1)
-            let children = store.children_of(*pid);
-            for child_pid in children {
+            store.for_each_child(*pid, &mut |child_pid| {
                 if let Some(mut info) = store.get_process(child_pid) {
-                    info.ppid = 1;
+                    info = ProcessInfo::new(
+                        info.cmd().to_string(),
+                        info.user().to_string(),
+                        1,
+                        info.tgid(),
+                        info.start_time_ns(),
+                    );
                     store.insert_process(child_pid, info);
                 }
-            }
+            });
             return Some(ExitedProcess { pid: *pid });
         }
     }
@@ -203,9 +212,9 @@ pub fn handle_event(store: &impl ProcessStore, event: &ProcEvent) -> Option<Exit
 /// use proc_tree::{DefaultStore, is_descendant, ProcessStore, ProcessInfo};
 ///
 /// let store = DefaultStore::new(0);
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "sshd".into(), user: "root".into(), tgid: 100, start_time_ns: 0 });
-/// store.insert_process(200, ProcessInfo { ppid: 100, cmd: "bash".into(), user: "root".into(), tgid: 200, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("sshd".into(), "root".into(), 1, 100, 0));
+/// store.insert_process(200, ProcessInfo::new("bash".into(), "root".into(), 100, 200, 0));
 ///
 /// assert!(is_descendant(&store, 200, "sshd"));
 /// assert!(is_descendant(&store, 200, "init"));
@@ -213,7 +222,7 @@ pub fn handle_event(store: &impl ProcessStore, event: &ProcEvent) -> Option<Exit
 /// assert!(!is_descendant(&store, 1, "sshd")); // init is not a descendant of sshd
 /// ```
 pub fn is_descendant(store: &impl ProcessStore, pid: u32, target_cmd: &str) -> bool {
-    walk_ancestors(store, pid, |info| info.cmd == target_cmd)
+    walk_ancestors(store, pid, |info| info.cmd() == target_cmd)
 }
 
 /// Walk up the process tree from `pid`, calling `predicate` on each ancestor.
@@ -233,10 +242,10 @@ where
         if predicate(&info) {
             return true;
         }
-        if info.ppid == 0 || current == info.ppid {
+        if info.ppid() == 0 || current == info.ppid() {
             break;
         }
-        current = info.ppid;
+        current = info.ppid();
     }
     false
 }
@@ -252,22 +261,22 @@ pub fn build_chain_links(store: &impl ProcessStore, pid: u32) -> Vec<ProcessLink
         }
         match resolve_process_info(store, current) {
             Some(info) => {
-                parts.push(ProcessLink {
-                    pid: current,
-                    cmd: info.cmd,
-                    user: info.user,
-                });
-                if info.ppid == 0 || current == info.ppid {
+                parts.push(ProcessLink::new(
+                    current,
+                    info.cmd().to_string(),
+                    info.user().to_string(),
+                ));
+                if info.ppid() == 0 || current == info.ppid() {
                     break;
                 }
-                current = info.ppid;
+                current = info.ppid();
             }
             None => {
-                parts.push(ProcessLink {
-                    pid: current,
-                    cmd: "unknown".to_string(),
-                    user: "unknown".to_string(),
-                });
+                parts.push(ProcessLink::new(
+                    current,
+                    UNKNOWN.to_string(),
+                    UNKNOWN.to_string(),
+                ));
                 break;
             }
         }
@@ -284,19 +293,27 @@ pub fn build_chain_links(store: &impl ProcessStore, pid: u32) -> Vec<ProcessLink
 ///
 /// let store = DefaultStore::new(0);
 ///
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "sshd".into(), user: "root".into(), tgid: 100, start_time_ns: 0 });
-/// store.insert_process(200, ProcessInfo { ppid: 100, cmd: "bash".into(), user: "root".into(), tgid: 200, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("sshd".into(), "root".into(), 1, 100, 0));
+/// store.insert_process(200, ProcessInfo::new("bash".into(), "root".into(), 100, 200, 0));
 ///
 /// let chain = build_chain_string(&store, 200);
 /// assert_eq!(chain, "200|bash|root;100|sshd|root;1|init|root");
 /// ```
 pub fn build_chain_string(store: &impl ProcessStore, pid: u32) -> String {
-    build_chain_links(store, pid)
-        .iter()
-        .map(|l| l.to_string())
-        .collect::<Vec<_>>()
-        .join(";")
+    let links = build_chain_links(store, pid);
+    if links.is_empty() {
+        return String::new();
+    }
+    let mut result = String::new();
+    for (i, link) in links.iter().enumerate() {
+        if i > 0 {
+            result.push(';');
+        }
+        // SAFETY: writing to String never fails
+        let _ = write!(result, "{link}");
+    }
+    result
 }
 
 /// Get direct children of a PID.
@@ -305,10 +322,10 @@ pub fn build_chain_string(store: &impl ProcessStore, pid: u32) -> String {
 /// use proc_tree::{DefaultStore, children, ProcessStore, ProcessInfo};
 ///
 /// let store = DefaultStore::new(0);
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "a".into(), user: "root".into(), tgid: 100, start_time_ns: 0 });
-/// store.insert_process(200, ProcessInfo { ppid: 1, cmd: "b".into(), user: "root".into(), tgid: 200, start_time_ns: 0 });
-/// store.insert_process(300, ProcessInfo { ppid: 100, cmd: "c".into(), user: "root".into(), tgid: 300, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("a".into(), "root".into(), 1, 100, 0));
+/// store.insert_process(200, ProcessInfo::new("b".into(), "root".into(), 1, 200, 0));
+/// store.insert_process(300, ProcessInfo::new("c".into(), "root".into(), 100, 300, 0));
 ///
 /// let mut kids = children(&store, 1);
 /// kids.sort();
@@ -326,10 +343,10 @@ pub fn children(store: &impl ProcessStore, pid: u32) -> Vec<u32> {
 /// use proc_tree::{DefaultStore, descendants, ProcessStore, ProcessInfo};
 ///
 /// let store = DefaultStore::new(0);
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "a".into(), user: "root".into(), tgid: 100, start_time_ns: 0 });
-/// store.insert_process(200, ProcessInfo { ppid: 100, cmd: "b".into(), user: "root".into(), tgid: 200, start_time_ns: 0 });
-/// store.insert_process(300, ProcessInfo { ppid: 200, cmd: "c".into(), user: "root".into(), tgid: 300, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("a".into(), "root".into(), 1, 100, 0));
+/// store.insert_process(200, ProcessInfo::new("b".into(), "root".into(), 100, 200, 0));
+/// store.insert_process(300, ProcessInfo::new("c".into(), "root".into(), 200, 300, 0));
 ///
 /// let mut desc = descendants(&store, 1);
 /// desc.sort();
@@ -358,10 +375,10 @@ pub fn descendants(store: &impl ProcessStore, pid: u32) -> Vec<u32> {
 /// use proc_tree::{DefaultStore, siblings, ProcessStore, ProcessInfo};
 ///
 /// let store = DefaultStore::new(0);
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "a".into(), user: "root".into(), tgid: 100, start_time_ns: 0 });
-/// store.insert_process(200, ProcessInfo { ppid: 1, cmd: "b".into(), user: "root".into(), tgid: 200, start_time_ns: 0 });
-/// store.insert_process(300, ProcessInfo { ppid: 1, cmd: "c".into(), user: "root".into(), tgid: 300, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("a".into(), "root".into(), 1, 100, 0));
+/// store.insert_process(200, ProcessInfo::new("b".into(), "root".into(), 1, 200, 0));
+/// store.insert_process(300, ProcessInfo::new("c".into(), "root".into(), 1, 300, 0));
 ///
 /// let mut sibs = siblings(&store, 100);
 /// sibs.sort();
@@ -370,7 +387,7 @@ pub fn descendants(store: &impl ProcessStore, pid: u32) -> Vec<u32> {
 /// ```
 pub fn siblings(store: &impl ProcessStore, pid: u32) -> Vec<u32> {
     let ppid = match store.get_process(pid) {
-        Some(info) => info.ppid,
+        Some(info) => info.ppid(),
         None => return Vec::new(),
     };
     children(store, ppid)
@@ -385,10 +402,10 @@ pub fn siblings(store: &impl ProcessStore, pid: u32) -> Vec<u32> {
 /// use proc_tree::{DefaultStore, find_by_cmd, ProcessStore, ProcessInfo};
 ///
 /// let store = DefaultStore::new(0);
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "sshd".into(), user: "root".into(), tgid: 100, start_time_ns: 0 });
-/// store.insert_process(200, ProcessInfo { ppid: 1, cmd: "sshd".into(), user: "root".into(), tgid: 200, start_time_ns: 0 });
-/// store.insert_process(300, ProcessInfo { ppid: 1, cmd: "bash".into(), user: "root".into(), tgid: 300, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("sshd".into(), "root".into(), 1, 100, 0));
+/// store.insert_process(200, ProcessInfo::new("sshd".into(), "root".into(), 1, 200, 0));
+/// store.insert_process(300, ProcessInfo::new("bash".into(), "root".into(), 1, 300, 0));
 ///
 /// let mut sshds = find_by_cmd(&store, "sshd");
 /// sshds.sort();
@@ -401,7 +418,7 @@ pub fn find_by_cmd(store: &impl ProcessStore, target_cmd: &str) -> Vec<u32> {
         |pid| {
             store
                 .get_process(pid)
-                .map(|info| info.cmd)
+                .map(|info| info.cmd().to_string())
                 .filter(|c| !c.is_empty())
                 .or_else(|| crate::proc::read_proc_comm(pid))
         },
@@ -416,8 +433,8 @@ pub fn find_by_cmd(store: &impl ProcessStore, target_cmd: &str) -> Vec<u32> {
 ///
 /// let store = DefaultStore::new(0);
 ///
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "bash".into(), user: "alice".into(), tgid: 100, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("bash".into(), "alice".into(), 1, 100, 0));
 ///
 /// assert_eq!(find_by_user(&store, "root"), vec![1]);
 /// assert_eq!(find_by_user(&store, "alice"), vec![100]);
@@ -429,8 +446,8 @@ pub fn find_by_user(store: &impl ProcessStore, target_user: &str) -> Vec<u32> {
         |pid| {
             store
                 .get_process(pid)
-                .map(|info| info.user)
-                .or_else(|| crate::proc::parse_proc_entry(pid).map(|info| info.user))
+                .map(|info| info.user().to_string())
+                .or_else(|| crate::proc::parse_proc_entry(pid).map(|info| info.user().to_string()))
         },
         target_user,
     )
@@ -456,9 +473,9 @@ where
 /// use proc_tree::{DefaultStore, display, ProcessStore, ProcessInfo};
 ///
 /// let store = DefaultStore::new(0);
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(100, ProcessInfo { ppid: 1, cmd: "sshd".into(), user: "root".into(), tgid: 100, start_time_ns: 0 });
-/// store.insert_process(200, ProcessInfo { ppid: 1, cmd: "cron".into(), user: "root".into(), tgid: 200, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(100, ProcessInfo::new("sshd".into(), "root".into(), 1, 100, 0));
+/// store.insert_process(200, ProcessInfo::new("cron".into(), "root".into(), 1, 200, 0));
 ///
 /// let output = display(&store, 1);
 /// assert!(output.starts_with("init"));
@@ -486,18 +503,21 @@ fn render_tree(store: &impl ProcessStore, pid: u32, is_root: bool) -> String {
         let prefix = if is_last { "└─" } else { "├─" };
         let continuation = if is_last { "  " } else { "│ " };
         let sub = render_tree(store, kid, false);
-        let lines: Vec<&str> = sub.lines().collect();
-        if is_root && i == 0 {
-            output.push_str(&format!("─{}", lines[0]));
-        } else {
-            output.push('\n');
-            output.push_str(prefix);
-            output.push_str(lines[0]);
-        }
-        for line in &lines[1..] {
-            output.push('\n');
-            output.push_str(continuation);
-            output.push_str(line);
+        let mut lines = sub.lines();
+        if let Some(first) = lines.next() {
+            if is_root && i == 0 {
+                output.push('─');
+                output.push_str(first);
+            } else {
+                output.push('\n');
+                output.push_str(prefix);
+                output.push_str(first);
+            }
+            for line in lines {
+                output.push('\n');
+                output.push_str(continuation);
+                output.push_str(line);
+            }
         }
     }
     output
@@ -506,9 +526,9 @@ fn render_tree(store: &impl ProcessStore, pid: u32, is_root: bool) -> String {
 /// Get command name for a PID, with fallback chain: store -> /proc -> "unknown"
 fn get_cmd(store: &impl ProcessStore, pid: u32) -> String {
     resolve_process_info(store, pid)
-        .map(|info| info.cmd)
+        .map(|info| info.cmd().to_string())
         .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
+        .unwrap_or_else(|| UNKNOWN.to_string())
 }
 
 /// Get the number of entries in the store.
@@ -519,8 +539,8 @@ fn get_cmd(store: &impl ProcessStore, pid: u32) -> String {
 /// let store = DefaultStore::new(0);
 /// assert_eq!(tree_len(&store), 0);
 ///
-/// store.insert_process(1, ProcessInfo { ppid: 0, cmd: "init".into(), user: "root".into(), tgid: 1, start_time_ns: 0 });
-/// store.insert_process(2, ProcessInfo { ppid: 1, cmd: "bash".into(), user: "root".into(), tgid: 2, start_time_ns: 0 });
+/// store.insert_process(1, ProcessInfo::new("init".into(), "root".into(), 0, 1, 0));
+/// store.insert_process(2, ProcessInfo::new("bash".into(), "root".into(), 1, 2, 0));
 /// assert_eq!(tree_len(&store), 2);
 /// ```
 pub fn tree_len(store: &impl ProcessStore) -> usize {
@@ -537,13 +557,7 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo {
-                ppid: 0,
-                cmd: "init".into(),
-                user: "root".into(),
-                tgid: 1,
-                start_time_ns: 0,
-            },
+            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
         );
         assert_eq!(display(&store, 1), "init");
     }
@@ -553,33 +567,15 @@ mod tests {
         let store = DefaultStore::new(0);
         store.insert_process(
             1,
-            ProcessInfo {
-                ppid: 0,
-                cmd: "init".into(),
-                user: "root".into(),
-                tgid: 1,
-                start_time_ns: 0,
-            },
+            ProcessInfo::new("init".into(), "root".into(), 0, 1, 0,),
         );
         store.insert_process(
             100,
-            ProcessInfo {
-                ppid: 1,
-                cmd: "a".into(),
-                user: "root".into(),
-                tgid: 100,
-                start_time_ns: 0,
-            },
+            ProcessInfo::new("a".into(), "root".into(), 1, 100, 0,),
         );
         store.insert_process(
             200,
-            ProcessInfo {
-                ppid: 1,
-                cmd: "b".into(),
-                user: "root".into(),
-                tgid: 200,
-                start_time_ns: 0,
-            },
+            ProcessInfo::new("b".into(), "root".into(), 1, 200, 0,),
         );
         let d = display(&store, 1);
         assert!(d.starts_with("init"));

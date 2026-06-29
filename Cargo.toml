@@ -1,6 +1,6 @@
 [package]
 name = "proc-tree"
-version = "0.2.1"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "Linux process tree: snapshot, incremental maintenance via fork/exec events, ancestry chain queries, PID reuse detection"
@@ -22,8 +22,14 @@ include = [
 name = "proc_tree"
 path = "src/lib.rs"
 
+[features]
+serde = ["dep:serde"]
+
+default = []
+
 [dependencies]
 libc = "0.2"
 arrayvec = "0.7"
+serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
