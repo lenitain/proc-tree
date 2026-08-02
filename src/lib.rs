@@ -16,6 +16,8 @@ pub mod core;
 // Concurrent read wrapper (RUN-15): std-only, outside the core.
 pub mod shared;
 
+pub use crate::shared::{SharedProcessTracker, TrackerRead};
+
 // Presentation layer (RUN-16): pstree/username/search (std), JSON behind
 // the `json` feature.
 pub mod present;

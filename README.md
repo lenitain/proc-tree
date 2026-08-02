@@ -54,13 +54,13 @@ let config = TrackerConfig::default();
 let mut tracker = ProcessTracker::new(config);
 
 // Adopt a snapshot atomically (bootstrap), then keep calibrating.
-let scan = scan(&ProcScanConfig { proc_root: "/proc".into(), ..Default::default() });
+let result = scan(&ProcScanConfig { proc_root: "/proc".into(), ..Default::default() });
 let builder = BootstrapBuilder::new(config);
-let (tracker, report, _) = builder.build(scan.entries, &scan.meta).expect("bootstrap");
+let (tracker, report, _) = builder.build(result.entries, &result.meta).expect("bootstrap");
 
 // Poll loop: reconcile new snapshots, apply lifecycle events.
-let scan = scan(&ProcScanConfig { proc_root: "/proc".into(), ..Default::default() });
-let changes = tracker.reconcile(scan.entries, &scan.meta).1;
+let result = scan(&ProcScanConfig { proc_root: "/proc".into(), ..Default::default() });
+let changes = tracker.reconcile(result.entries, &result.meta).1;
 ```
 
 ### Lifecycle events
