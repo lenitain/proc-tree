@@ -805,17 +805,10 @@ impl ProcessTracker {
         {
             return;
         }
-        if self.nodes.get(&parent).is_some_and(|p| p.provisional) {
-            if self
-                .nodes
-                .get(&key)
-                .is_some_and(|n| n.lineage_parent.is_none())
-            {
-                self.node_mut(key).lineage_parent = Some(parent);
-            }
-            self.node_mut(key).parent_provenance = Some(EdgeProvenance::Unresolved);
-            return;
-        }
+        // A provisional parent still carries an authoritative observed
+        // edge: the source observed the fork, only the parent's *identity*
+        // is pending. Attach normally so event-driven ppid topology works
+        // (RUN-23, fsmon regression).
         if let Some(old) = self.nodes.get(&key).and_then(|n| n.current_parent)
             && let Some(old_node) = self.nodes.get_mut(&old)
         {

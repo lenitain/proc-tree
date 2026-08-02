@@ -1444,3 +1444,66 @@ fn p1_random_sequences_deterministic_and_invariant() {
         assert_eq!(first, second, "seed {seed}: replay is not reproducible");
     }
 }
+
+/// RUN-23 regression probe: spawn from an existing (bootstrapped) parent
+/// with Weak evidence must attach the parent edge (fsmon ppid issue).
+#[test]
+fn spawn_from_existing_parent_attaches_edge() {
+    use crate::core::input::{EventMeta, LifecycleEvent, SourceId};
+    use crate::core::{
+        BootstrapBuilder, HistoryPolicy, IdentityEvidence, StopPolicy, Tgid, Tid, TrackerConfig,
+    };
+    let config = TrackerConfig {
+        domain: crate::DomainId(1),
+        history: HistoryPolicy::Count(16),
+        stop: StopPolicy::Continue,
+    };
+    // Bootstrap a parent (pid 1) like the fsmon baseline.
+    let entries = vec![crate::SnapshotEntry {
+        tid: Tid(1),
+        tgid: Tgid(1),
+        ppid: Tgid(0),
+        start_ticks: Some(crate::StartTicks(1)),
+        state: crate::EntryState::Running,
+    }];
+    let meta = crate::SnapshotMeta {
+        source: SourceId(1),
+        epoch: 0,
+        window: crate::CaptureWindow {
+            from: Some(0),
+            to: Some(100),
+        },
+        coverage: crate::Coverage::FullSystem,
+        clock: crate::ClockDomain::BootMonotonic,
+        visibility: vec![],
+    };
+    let builder = BootstrapBuilder::new(config);
+    let (mut t, _report, _) = builder.build(entries, &meta).expect("bootstrap");
+    assert!(t.current(Tgid(1)).is_some(), "parent live after bootstrap");
+
+    // Event-driven spawn: child 100, parent 1, Weak evidence.
+    let (outcome, _) = t.apply(&LifecycleEvent::Spawn {
+        meta: EventMeta {
+            src: SourceId(1),
+            epoch: 0,
+            timestamp: Some(10),
+            clock: crate::ClockDomain::BootMonotonic,
+            cursor: Some(1),
+        },
+        child_tid: Tid(100),
+        child_tgid: Tgid(100),
+        parent_tid: Tid(1),
+        parent_tgid: Tgid(1),
+        evidence: IdentityEvidence::Weak,
+    });
+    assert_eq!(outcome, crate::ApplyOutcome::Applied, "spawn applied");
+    let view = t.view();
+    let child = view.current(Tgid(100)).expect("child current");
+    let node = view.get(child).expect("child node");
+    assert!(
+        node.current_parent().is_some(),
+        "parent edge must attach (fsmon ppid regression)"
+    );
+    assert_eq!(node.current_parent().map(|p| p.tgid.0), Some(1));
+    assert!(t.invariant_errors().is_empty());
+}
