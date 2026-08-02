@@ -89,6 +89,16 @@ pub fn vm_hwm_kb() -> u64 {
 }
 
 pub fn time_chunks(target_ms: u64, chunks: usize, mut f: impl FnMut()) -> (f64, f64, f64, u64) {
+    // CI smoke mode: one warmup + one measured call. Timing is meaningless
+    // here; the pass criterion is the output shape (every bench still emits
+    // its TSV rows), never wall-clock duration.
+    if std::env::var("BENCH_MIN").is_ok() {
+        f();
+        let t = std::time::Instant::now();
+        f();
+        let ns = t.elapsed().as_nanos() as f64;
+        return (ns, ns, ns, 1);
+    }
     let target_ns = target_ms * 1_000_000;
     // Warmup until 150ms have elapsed.
     let mut ops = 1usize;

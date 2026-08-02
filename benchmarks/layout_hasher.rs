@@ -84,7 +84,14 @@ fn bench_hasher<H: std::hash::BuildHasher + Default>(name: &str, n: usize, keys:
 }
 
 fn main() {
-    for &n in &[1_000usize, 10_000, 100_000] {
+    // CI smoke (BENCH_MIN): the small size only — timing is not the pass
+    // criterion, output shape is; large setups are machine-time-dependent.
+    let sizes: &[usize] = if std::env::var("BENCH_MIN").is_ok() {
+        &[1_000]
+    } else {
+        &[1_000, 10_000, 100_000]
+    };
+    for &n in sizes {
         let keys = key_workload(n);
         bench_hasher::<std::collections::hash_map::RandomState>("hash_std", n, &keys);
         bench_hasher::<ahash::RandomState>("hash_ahash", n, &keys);
