@@ -10,7 +10,7 @@
 //! [`SourceCapabilities`] (`register_source`).
 //!
 //! Features: `default = ["procf", "print"]` — light std-only adapters on by
-//! default; `replay`, `connector`, `serde` opt in.
+//! default; `replay`, `serde` opt in.
 pub mod core;
 
 // Concurrent read wrapper (RUN-15): std-only, outside the core.
@@ -21,8 +21,6 @@ pub mod shared;
 pub mod present;
 
 // Source adapters (RUN-14): feature-gated, never required by the core.
-#[cfg(feature = "connector")]
-pub mod connector;
 #[cfg(feature = "procf")]
 pub mod procf;
 #[cfg(feature = "procf")]

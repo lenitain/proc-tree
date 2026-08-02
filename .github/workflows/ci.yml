@@ -18,7 +18,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build
       - run: cargo test
-      - run: cargo test --features connector,replay,procf,print,serde
+      - run: cargo test --features replay,procf,print,serde
       - run: cargo test --no-default-features
 
   fmt:
@@ -41,7 +41,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo clippy --all-targets --features connector,replay,procf,print,serde -- -D warnings
+      - run: cargo clippy --all-targets --features replay,procf,print,serde -- -D warnings
 
   baseline:
     name: Baseline (RUN-00)

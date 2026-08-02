@@ -32,8 +32,6 @@ procf = []
 print = []
 # 离线回放：生命周期事件的序列化能力（格式 crate 按需添加）。
 replay = ["serde"]
-# 唯一重量级适配器（netlink 生态）——必须显式开启。
-connector = []
 # 核心 owned 类型的序列化（spec RUN-20：replay 依赖它）。
 serde = ["dep:serde"]
 

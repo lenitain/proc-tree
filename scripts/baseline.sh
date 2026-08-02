@@ -40,11 +40,11 @@ echo "== proc-tree baseline on $(uname -srm), $(rustc --version) =="
 
 run "build"            cargo build
 run "test-default"     cargo test
-run "test-all-features" cargo test --features connector,replay,procf,print,serde
+run "test-all-features" cargo test --features replay,procf,print,serde
 run "test-no-default"  cargo test --no-default-features
 run "fmt"              cargo fmt --all -- --check
 run "clippy"           cargo clippy --all-targets -- -D warnings
-run "clippy-all"       cargo clippy --all-targets --features connector,replay,procf,print,serde -- -D warnings
+run "clippy-all"       cargo clippy --all-targets --features replay,procf,print,serde -- -D warnings
 run "clippy-none"      cargo clippy --all-targets --no-default-features -- -D warnings
 run "doc"              cargo doc --no-deps
 
