@@ -19,7 +19,7 @@ use crate::core::StateStatus as Status;
 use crate::core::batch::{BatchReport, ReconcileReport};
 use crate::core::bootstrap::{BootstrapBuilder, BootstrapError, BootstrapReport};
 use crate::core::ids::ProcessKey;
-use crate::core::input::{Observation, SnapshotEntry, SnapshotMeta};
+use crate::core::input::{LifecycleEvent, SnapshotEntry, SnapshotMeta};
 use crate::core::output::{ApplyOutcome, ProcessChange};
 use crate::core::query::{AncestorMode, ChainEnd, ReadView};
 use crate::core::tracker::ProcessTracker;
@@ -68,36 +68,32 @@ impl SharedProcessTracker {
 
     // ---- write transactions: one write lock each (K-03) ----
 
-    pub fn apply(&self, obs: &Observation) -> (ApplyOutcome, Vec<ProcessChange>) {
+    pub fn apply(&self, event: &LifecycleEvent) -> (ApplyOutcome, Vec<ProcessChange>) {
         let mut guard = self.write();
         let tracker = Arc::get_mut(&mut guard).expect("exclusive under write lock");
-        tracker.apply(obs)
+        tracker.apply(event)
     }
 
-    pub fn apply_batch_into<I>(
-        &self,
-        observations: I,
-        changes: &mut Vec<ProcessChange>,
-    ) -> BatchReport
+    pub fn apply_batch_into<I>(&self, events: I, changes: &mut Vec<ProcessChange>) -> BatchReport
     where
-        I: IntoIterator<Item = Observation>,
+        I: IntoIterator<Item = LifecycleEvent>,
     {
         let mut guard = self.write();
         let tracker = Arc::get_mut(&mut guard).expect("exclusive under write lock");
-        tracker.apply_batch_into(observations, changes)
+        tracker.apply_batch_into(events, changes)
     }
 
     pub fn try_apply_batch_into_no_grow<I>(
         &self,
-        observations: I,
+        events: I,
         changes: &mut Vec<ProcessChange>,
     ) -> BatchReport
     where
-        I: IntoIterator<Item = Observation>,
+        I: IntoIterator<Item = LifecycleEvent>,
     {
         let mut guard = self.write();
         let tracker = Arc::get_mut(&mut guard).expect("exclusive under write lock");
-        tracker.try_apply_batch_into_no_grow(observations, changes)
+        tracker.try_apply_batch_into_no_grow(events, changes)
     }
 
     pub fn reconcile_into<I>(
@@ -172,20 +168,19 @@ impl<'a> TrackerRead<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::input::{ClockDomain, ObservationMeta, SourceHandle};
-    use crate::core::{IdentityEvidence, StartTicks, TaskKind, Tid, TrackerConfig};
+    use crate::core::input::{ClockDomain, EventMeta, SourceId};
+    use crate::core::{IdentityEvidence, StartTicks, Tid, TrackerConfig};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    fn fork_obs(cursor: u64, ts: u64, tid: u32) -> Observation {
-        Observation::Fork {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn fork_obs(cursor: u64, ts: u64, tid: u32) -> LifecycleEvent {
+        LifecycleEvent::Spawn {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
                 cursor: Some(cursor),
             },
-            kind: TaskKind::Process,
             child_tid: Tid(tid),
             child_tgid: crate::Tgid(tid),
             parent_tid: Tid(1),
@@ -253,7 +248,7 @@ mod tests {
             state: crate::EntryState::Running,
         }];
         let meta = crate::SnapshotMeta {
-            source: SourceHandle(1),
+            source: SourceId(1),
             epoch: 0,
             window: crate::CaptureWindow {
                 from: Some(0),

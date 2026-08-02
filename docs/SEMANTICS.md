@@ -1,4 +1,12 @@
-# SEMANTICS —— proc-tree 0.6 语义规范（RUN-02 产物）
+# SEMANTICS
+
+> **RUN-20 修订**（零兼容重构，ADR-007）：输入模型由单一 `Observation` 枚举
+> 拆为四个正交协议——`LifecycleEvent`（Spawn/Exec/Exit/ParentObserved，
+> `apply_events`）、`Snapshot`（`reconcile`）、`ProcessMetadata`（`enrich`）、
+> `SourceHealth`（`report_health`）。`TaskKind` 删除（由
+> `SourceCapabilities.thread_granularity` 声明替代）；`Exit` 携带
+> `scope: Task|Process`；`IdentityEvidence` 收敛两态。本文档的语义判定
+> （§7 不变量、§11 判定表）不变，差分测试继续对照。 —— proc-tree 0.6 语义规范（RUN-02 产物）
 
 > 本文冻结 plan 第 4 节 SEM-01~SEM-25、核心不变量与语义矩阵。每条语义给出
 > 候选规则、Linux/来源证据、最终规则、反例和至少一个测试向量（G- 编号，

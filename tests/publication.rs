@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use proc_tree::{
     BootstrapBuilder, BootstrapError, CaptureWindow, ClockDomain, Continuity, Coverage, DomainId,
-    EntryState, HistoryPolicy, IdentityEvidence, Initialization, Observation, ObservationMeta,
-    ProcessTracker, SnapshotEntry, SourceHandle, StartTicks, StopPolicy, TaskKind, Tgid, Tid,
-    TrackerConfig,
+    EntryState, EventMeta, HistoryPolicy, IdentityEvidence, Initialization, LifecycleEvent,
+    ProcessTracker, SnapshotEntry, SourceId, StartTicks, StopPolicy, Tgid, Tid, TrackerConfig,
 };
 
 /// Test publication wrapper: one write lock per bootstrap, versioned reads.
@@ -66,14 +65,13 @@ fn config() -> TrackerConfig {
     TrackerConfig {
         domain: DomainId(1),
         history: HistoryPolicy::Count(64),
-        payload: proc_tree::ChangePayloadPolicy::Minimal,
         stop: StopPolicy::Continue,
     }
 }
 
 fn meta(to: Option<u64>) -> proc_tree::SnapshotMeta {
     proc_tree::SnapshotMeta {
-        source: SourceHandle(1),
+        source: SourceId(1),
         epoch: 0,
         window: CaptureWindow { from: Some(1), to },
         coverage: Coverage::FullSystem,
@@ -103,16 +101,15 @@ fn entry(i: u32, parent: u32) -> SnapshotEntry {
     }
 }
 
-fn fork(cursor: u64, ts: u64, child: u32, parent: u32) -> Observation {
-    Observation::Fork {
-        meta: ObservationMeta {
-            source: SourceHandle(1),
+fn fork(cursor: u64, ts: u64, child: u32, parent: u32) -> LifecycleEvent {
+    LifecycleEvent::Spawn {
+        meta: EventMeta {
+            src: SourceId(1),
             epoch: 0,
             timestamp: Some(ts),
             clock: ClockDomain::BootMonotonic,
             cursor: Some(cursor),
         },
-        kind: TaskKind::Process,
         child_tid: Tid(child),
         child_tgid: Tgid(child),
         parent_tid: Tid(parent),
@@ -121,10 +118,10 @@ fn fork(cursor: u64, ts: u64, child: u32, parent: u32) -> Observation {
     }
 }
 
-fn exec(cursor: u64, ts: u64, tid: u32) -> Observation {
-    Observation::Exec {
-        meta: ObservationMeta {
-            source: SourceHandle(1),
+fn exec(cursor: u64, ts: u64, tid: u32) -> LifecycleEvent {
+    LifecycleEvent::Exec {
+        meta: EventMeta {
+            src: SourceId(1),
             epoch: 0,
             timestamp: Some(ts),
             clock: ClockDomain::BootMonotonic,

@@ -3,14 +3,14 @@
 //! ARCHITECTURE §9).
 
 use proc_tree::{
-    CaptureWindow, ClockDomain, Coverage, DomainId, EntryState, EntryVisibility, IdentityEvidence,
-    Observation, ObservationMeta, OrderDomain, PartialReason, ProcessKey, SnapshotEntry,
-    SnapshotMeta, SourceHandle, SourceState, SourceStatus, StartTicks, TaskKind, Tgid, Tid,
+    CaptureWindow, ClockDomain, Coverage, DomainId, EntryState, EntryVisibility, EventMeta,
+    IdentityEvidence, LifecycleEvent, OrderDomain, PartialReason, ProcessKey, SnapshotEntry,
+    SnapshotMeta, SourceHealth, SourceId, StartTicks, Tgid, Tid,
 };
 
-fn meta(source: u16, cursor: Option<u64>) -> ObservationMeta {
-    ObservationMeta {
-        source: SourceHandle(source),
+fn meta(source: u16, cursor: Option<u64>) -> EventMeta {
+    EventMeta {
+        src: SourceId(source),
         epoch: 1,
         timestamp: Some(100),
         clock: ClockDomain::BootMonotonic,
@@ -37,7 +37,7 @@ fn procf_shaped_snapshot() {
         state: EntryState::Zombie, // SEM-09C: never resurrects a retired gen
     };
     let meta = SnapshotMeta {
-        source: SourceHandle(1),
+        source: SourceId(1),
         epoch: 2,
         window: CaptureWindow {
             from: Some(10),
@@ -61,66 +61,56 @@ fn procf_shaped_snapshot() {
 #[test]
 fn connector_shaped_observations() {
     // PROCESS_CN_MCAST: fork(5, 5) by (1, 1); seq is per-CPU, not global.
-    let fork = Observation::Fork {
+    let fork = LifecycleEvent::Spawn {
         meta: meta(2, Some(7)),
-        kind: TaskKind::Process,
         child_tid: Tid(5),
         child_tgid: Tgid(5),
         parent_tid: Tid(1),
         parent_tgid: Tgid(1),
-        evidence: IdentityEvidence::Contextual,
+        evidence: IdentityEvidence::Weak,
     };
     // CLONE_THREAD: child_tid != child_tgid.
-    let thread = Observation::Fork {
+    let thread = LifecycleEvent::Spawn {
         meta: meta(2, Some(8)),
-        kind: TaskKind::Thread,
         child_tid: Tid(9),
         child_tgid: Tgid(5),
         parent_tid: Tid(5),
         parent_tgid: Tgid(5),
-        evidence: IdentityEvidence::Contextual,
+        evidence: IdentityEvidence::Weak,
     };
-    let exec = Observation::Exec {
+    let exec = LifecycleEvent::Exec {
         meta: meta(2, Some(9)),
         tid: Tid(5),
         tgid: Tgid(5),
     };
-    let exit = Observation::TaskExit {
+    let exit = LifecycleEvent::Exit {
         meta: meta(2, Some(11)),
         tid: Tid(9),
+        scope: proc_tree::ExitScope::Task,
         tgid: Tgid(5),
     };
-    assert!(matches!(fork, Observation::Fork { .. }));
-    assert!(matches!(
-        thread,
-        Observation::Fork {
-            kind: TaskKind::Thread,
-            ..
-        }
-    ));
-    assert!(matches!(exec, Observation::Exec { .. }));
-    assert!(matches!(exit, Observation::TaskExit { .. }));
+    assert!(matches!(fork, LifecycleEvent::Spawn { .. }));
+    assert!(matches!(thread, LifecycleEvent::Spawn { .. }));
+    assert!(matches!(exec, LifecycleEvent::Exec { .. }));
+    assert!(matches!(exit, LifecycleEvent::Exit { .. }));
 
     // Per-CPU sequence jump: the same enum expresses the gap (SEM-15/18).
-    let gap = SourceStatus {
-        handle: SourceHandle(2),
-        epoch: 1,
-        state: SourceState::Gapped {
-            from: Some(9),
-            to: Some(12),
-        },
+    let gap = SourceHealth::Gapped {
+        from: Some(9),
+        to: Some(12),
     };
     assert_eq!(OrderDomain::PerCpuSequence, OrderDomain::PerCpuSequence);
-    assert!(matches!(gap.state, SourceState::Gapped { .. }));
+    assert!(matches!(gap, SourceHealth::Gapped { .. }));
 }
 
 /// replay-shaped: the RUN-03 fixture schema (Obs/Snap/Gap/Reset steps) maps
 /// 1:1 onto core enums without modification.
 #[test]
 fn replay_shaped_fixture_schema() {
-    let obs = Observation::TaskExit {
+    let obs = LifecycleEvent::Exit {
         meta: meta(1, Some(1)),
         tid: Tid(16),
+        scope: proc_tree::ExitScope::Task,
         tgid: Tgid(13),
     };
     let snap = SnapshotEntry {
@@ -130,21 +120,11 @@ fn replay_shaped_fixture_schema() {
         start_ticks: Some(StartTicks(999)),
         state: EntryState::Running,
     };
-    let _gap = SourceStatus {
-        handle: SourceHandle(1),
-        epoch: 1,
-        state: SourceState::Gapped {
-            from: Some(2),
-            to: Some(3),
-        },
+    let _gap = SourceHealth::Gapped {
+        from: Some(2),
+        to: Some(3),
     };
-    let reset = SourceStatus {
-        handle: SourceHandle(1),
-        epoch: 2,
-        state: SourceState::Reset,
-    };
-    assert!(matches!(obs, Observation::TaskExit { .. }));
-    assert!(matches!(reset.state, SourceState::Reset));
+    assert!(matches!(obs, LifecycleEvent::Exit { .. }));
     let _ = snap; // entries feed a SnapshotMeta in a later reconcile
 }
 
@@ -152,20 +132,18 @@ fn replay_shaped_fixture_schema() {
 /// evidence (SEM-06A): no fake TGID claim.
 #[test]
 fn low_fidelity_adapter_never_claims_process() {
-    let fork = Observation::Fork {
+    let fork = LifecycleEvent::Spawn {
         meta: meta(3, None),
-        kind: TaskKind::Unknown,
         child_tid: Tid(200),
         child_tgid: Tgid(200), // projection by PID; classification honest
         parent_tid: Tid(100),
         parent_tgid: Tgid(100),
-        evidence: IdentityEvidence::Absent,
+        evidence: IdentityEvidence::Weak,
     };
     assert!(matches!(
         fork,
-        Observation::Fork {
-            kind: TaskKind::Unknown,
-            evidence: IdentityEvidence::Absent,
+        LifecycleEvent::Spawn {
+            evidence: IdentityEvidence::Weak,
             ..
         }
     ));

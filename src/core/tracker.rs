@@ -18,11 +18,11 @@ use crate::core::history::HistoryLookup;
 // RUN-09 layout (ADR-003/005): foldhash node maps; Vec-based inner sets.
 type NodeMap<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
 type NodeSet<T> = HashSet<T, foldhash::fast::FixedState>;
-use crate::core::evidence::{IdentityEvidence, StartTicks, TaskKind};
+use crate::core::evidence::{IdentityEvidence, StartTicks};
 use crate::core::ids::{DomainId, Generation, ProcessKey, TaskKey, Tgid, Tid};
 use crate::core::input::{
-    CaptureWindow, Coverage, EntryState, Observation, ObservationMeta, ProcessMetadata,
-    SnapshotEntry, SnapshotMeta, SourceHandle, SourceState, SourceStatus,
+    CaptureWindow, Coverage, EntryState, EventMeta, ExitScope, LifecycleEvent, ProcessMetadata,
+    SnapshotEntry, SnapshotMeta, SourceCapabilities, SourceHealth, SourceId,
 };
 use crate::core::output::{
     Ambiguity, ApplyOutcome, Boundary, ChangeCause, ChangeKind, PolicyReason, ProcessChange,
@@ -108,15 +108,15 @@ pub struct Tombstone {
     pub creation_parent: Option<ProcessKey>,
     pub current_parent: Option<ProcessKey>,
     /// Source provenance of the retirement (G-02).
-    pub source: SourceHandle,
+    pub source: SourceId,
 }
 
 /// Dedupe key (SEM-17): same source+cursor, or same source+content for
 /// cursor-less sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SeenKey {
-    Cursor(SourceHandle, Option<u64>),
-    Content(SourceHandle, u64),
+    Cursor(SourceId, Option<u64>),
+    Content(SourceId, u64),
 }
 
 /// Per-outcome counters (E-06).
@@ -171,6 +171,9 @@ pub struct ProcessTracker {
     coverage: Coverage,
     anomalies: u64,
     counts: OutcomeCounts,
+    /// Registered source capability contract (RUN-20): append-only, the
+    /// `SourceId` returned by `register_source` indexes this table.
+    sources: Vec<SourceCapabilities>,
     /// Pre-allocated empty inner sets for new nodes (E-03B): a new node
     /// takes its known_tasks/children sets from here so first inserts never
     /// allocate when the caller pre-reserved (`reserve`).
@@ -200,6 +203,7 @@ impl ProcessTracker {
             coverage: Coverage::FullSystem,
             anomalies: 0,
             counts: OutcomeCounts::default(),
+            sources: Vec::new(),
             known_task_sets: VecDeque::new(),
             children_sets: VecDeque::new(),
             scratch: Scratch {
@@ -212,6 +216,29 @@ impl ProcessTracker {
                 zombie_retire: Vec::new(),
                 unseen: Vec::new(),
             },
+        }
+    }
+
+    /// Register a source's capability contract (RUN-20 spec §3) and get
+    /// its compact [`SourceId`] for events/health/snapshots. The table is
+    /// append-only; capabilities are declared once.
+    pub fn register_source(&mut self, caps: SourceCapabilities) -> SourceId {
+        let id = SourceId(self.sources.len() as u16);
+        self.sources.push(caps);
+        id
+    }
+
+    /// The declared capabilities of a registered source (zero-copy).
+    pub fn source_capabilities(&self, id: SourceId) -> Option<&SourceCapabilities> {
+        self.sources.get(id.0 as usize)
+    }
+
+    /// Attach or clear cold metadata (enrichment protocol, RUN-20): no
+    /// decision table, no continuity semantics. `Some` attaches, `None`
+    /// invalidates.
+    pub fn enrich(&mut self, key: ProcessKey, metadata: Option<ProcessMetadata>) {
+        if let Some(n) = self.nodes.get_mut(&key) {
+            n.metadata = metadata;
         }
     }
 
@@ -245,14 +272,15 @@ impl ProcessTracker {
         }
     }
 
-    /// Apply one lifecycle observation (§11 decision table, E-06): a batch
-    /// of one over the real batch engine (E-01).
-    pub fn apply(&mut self, obs: &Observation) -> (ApplyOutcome, Vec<ProcessChange>) {
+    /// Apply one lifecycle event (§11 decision table, E-06): a batch of one
+    /// over the real batch engine.
+    pub fn apply(&mut self, event: &LifecycleEvent) -> (ApplyOutcome, Vec<ProcessChange>) {
         let mut changes = Vec::new();
         let mut outcome = ApplyOutcome::IgnoredStale;
-        let _report = self.apply_batch_impl(std::iter::once(obs.clone()), &mut changes, &mut |o| {
-            outcome = o;
-        });
+        let _report =
+            self.apply_batch_impl(std::iter::once(event.clone()), &mut changes, &mut |o| {
+                outcome = o;
+            });
         (outcome, changes)
     }
 
@@ -262,38 +290,38 @@ impl ProcessTracker {
     /// unless `StopPolicy::StopOnFirstNonApplied` is configured (E-03A).
     pub fn apply_batch_into<I>(
         &mut self,
-        observations: I,
+        events: I,
         changes: &mut Vec<ProcessChange>,
     ) -> BatchReport
     where
-        I: IntoIterator<Item = Observation>,
+        I: IntoIterator<Item = LifecycleEvent>,
     {
-        self.apply_batch_impl(observations, changes, &mut |_| {})
+        self.apply_batch_impl(events, changes, &mut |_| {})
     }
 
     /// Fallible-input batch (E-03A): a decode error stops before the
     /// current item; the error itself never enters the tracker.
     pub fn apply_fallible_batch_into<I, E>(
         &mut self,
-        observations: I,
+        events: I,
         changes: &mut Vec<ProcessChange>,
     ) -> BatchReport
     where
-        I: IntoIterator<Item = Result<Observation, E>>,
+        I: IntoIterator<Item = Result<LifecycleEvent, E>>,
     {
         let start = changes.len();
         let mut report = BatchReport::new(start, self.revision);
         let mut dirty = false;
-        for item in observations {
-            let obs = match item {
-                Ok(obs) => obs,
+        for item in events {
+            let event = match item {
+                Ok(event) => event,
                 Err(_) => {
                     report.stop_index = Some(report.consumed);
                     report.stop_reason = Some(StopReason::DecodeError);
                     break;
                 }
             };
-            let (outcome, stop) = self.consume_one(obs, &mut report, &mut dirty, changes);
+            let (outcome, stop) = self.consume_one(event, &mut report, &mut dirty, changes);
             if let Some(reason) = stop {
                 report.stop_index = Some(report.consumed);
                 report.stop_reason = Some(reason);
@@ -311,23 +339,23 @@ impl ProcessTracker {
     /// the workload, numeric Fork/Exit incur zero temporary allocations.
     pub fn try_apply_batch_into_no_grow<I>(
         &mut self,
-        observations: I,
+        events: I,
         changes: &mut Vec<ProcessChange>,
     ) -> BatchReport
     where
-        I: IntoIterator<Item = Observation>,
+        I: IntoIterator<Item = LifecycleEvent>,
     {
         let start = changes.len();
         let mut report = BatchReport::new(start, self.revision);
         let mut dirty = false;
-        for obs in observations {
-            let needs = self.preview(&obs);
+        for event in events {
+            let needs = self.preview(&event);
             if let Err(kind) = self.check_item(&needs, changes) {
                 report.stop_index = Some(report.consumed);
                 report.stop_reason = Some(StopReason::CapacityExhausted(kind));
                 break;
             }
-            let (_, stop) = self.consume_one(obs, &mut report, &mut dirty, changes);
+            let (_, stop) = self.consume_one(event, &mut report, &mut dirty, changes);
             if let Some(reason) = stop {
                 report.stop_index = Some(report.consumed);
                 report.stop_reason = Some(reason);
@@ -343,12 +371,12 @@ impl ProcessTracker {
     /// reports a stop when the configured stop policy triggers.
     fn consume_one(
         &mut self,
-        obs: Observation,
+        event: LifecycleEvent,
         report: &mut BatchReport,
         dirty: &mut bool,
         changes: &mut Vec<ProcessChange>,
     ) -> (ApplyOutcome, Option<StopReason>) {
-        let outcome = self.apply_one(obs, changes);
+        let outcome = self.apply_one(event, changes);
         report.consumed += 1;
         match outcome {
             ApplyOutcome::Applied => {
@@ -410,19 +438,19 @@ impl ProcessTracker {
     /// (E-01). `capture` receives each per-item outcome (used by `apply`).
     fn apply_batch_impl<I, F>(
         &mut self,
-        observations: I,
+        events: I,
         changes: &mut Vec<ProcessChange>,
         capture: &mut F,
     ) -> BatchReport
     where
-        I: IntoIterator<Item = Observation>,
+        I: IntoIterator<Item = LifecycleEvent>,
         F: FnMut(ApplyOutcome),
     {
         let start = changes.len();
         let mut report = BatchReport::new(start, self.revision);
         let mut dirty = false;
-        for obs in observations {
-            let (outcome, stop) = self.consume_one(obs, &mut report, &mut dirty, changes);
+        for event in events {
+            let (outcome, stop) = self.consume_one(event, &mut report, &mut dirty, changes);
             capture(outcome);
             if let Some(reason) = stop {
                 report.stop_index = Some(report.consumed);
@@ -436,13 +464,17 @@ impl ProcessTracker {
 
     /// Per-item engine: dedupe, dispatch, and status bookkeeping; changes
     /// are written straight into the caller's buffer.
-    fn apply_one(&mut self, obs: Observation, changes: &mut Vec<ProcessChange>) -> ApplyOutcome {
-        if !self.seen.insert(SeenKey::of(&obs)) {
+    fn apply_one(
+        &mut self,
+        event: LifecycleEvent,
+        changes: &mut Vec<ProcessChange>,
+    ) -> ApplyOutcome {
+        if !self.seen.insert(SeenKey::of(&event)) {
             return ApplyOutcome::Duplicate;
         }
-        self.last_event_ts = self.last_event_ts.max(obs.ts());
-        let outcome = match obs {
-            Observation::Fork {
+        self.last_event_ts = self.last_event_ts.max(event.ts());
+        let outcome = match event {
+            LifecycleEvent::Spawn {
                 meta,
                 child_tid,
                 child_tgid,
@@ -451,38 +483,31 @@ impl ProcessTracker {
                 evidence,
                 ..
             } => self.apply_fork(
-                meta.source,
+                meta.src,
                 child_tid,
                 child_tgid,
                 parent_tgid,
                 evidence,
-                obs.ts(),
+                event.ts(),
                 changes,
             ),
-            Observation::Exec {
+            LifecycleEvent::Exec {
                 meta, tid, tgid, ..
-            } => self.apply_exec(meta.source, tid, tgid, obs.ts(), changes),
-            Observation::TaskExit {
-                meta, tid, tgid, ..
-            } => self.apply_task_exit(meta.source, tid, tgid, obs.ts(), changes),
-            Observation::ProcessExit {
-                meta, tid, tgid, ..
-            } => self.apply_process_exit(meta.source, tid, tgid, obs.ts(), changes),
-            Observation::ParentObserved {
+            } => self.apply_exec(meta.src, tid, tgid, event.ts(), changes),
+            LifecycleEvent::Exit {
+                meta,
+                tid,
+                tgid,
+                scope,
+            } => match scope {
+                ExitScope::Task => self.apply_task_exit(meta.src, tid, tgid, event.ts(), changes),
+                ExitScope::Process => {
+                    self.apply_process_exit(meta.src, tid, tgid, event.ts(), changes)
+                }
+            },
+            LifecycleEvent::ParentObserved {
                 meta, tgid, ppid, ..
-            } => self.apply_parent_observed(meta.source, tgid, ppid, changes),
-            Observation::MetadataObserved { key, metadata, .. } => {
-                if let Some(n) = self.nodes.get_mut(&key) {
-                    n.metadata = Some(metadata.clone());
-                }
-                ApplyOutcome::Applied
-            }
-            Observation::MetadataInvalidated { key, .. } => {
-                if let Some(n) = self.nodes.get_mut(&key) {
-                    n.metadata = None;
-                }
-                ApplyOutcome::Applied
-            }
+            } => self.apply_parent_observed(meta.src, tgid, ppid, changes),
         };
         if outcome == ApplyOutcome::Applied {
             self.continuity = Continuity::Continuous;
@@ -498,20 +523,20 @@ impl ProcessTracker {
     /// touched (invariant 15). Emits a `StateStatusChanged` change when the
     /// status actually changed — and only then advances the revision
     /// (E-03A: no status change, no revision).
-    pub fn apply_source_status(&mut self, s: &SourceStatus) -> Option<ProcessChange> {
-        let cause = match s.state {
-            SourceState::Reset => PolicyReason::SourceReset,
-            SourceState::Gapped { .. } | SourceState::Overrun { .. } => PolicyReason::SourceGap,
-            SourceState::Continuous | SourceState::Unavailable => return None,
+    pub fn report_health(&mut self, _src: SourceId, health: SourceHealth) -> Option<ProcessChange> {
+        let cause = match health {
+            SourceHealth::Reset => PolicyReason::SourceReset,
+            SourceHealth::Gapped { .. } | SourceHealth::Overrun { .. } => PolicyReason::SourceGap,
+            SourceHealth::Continuous | SourceHealth::Unavailable => return None,
         };
         let before = self.continuity;
-        match s.state {
-            SourceState::Gapped { .. } | SourceState::Overrun { .. } => {
+        match health {
+            SourceHealth::Gapped { .. } | SourceHealth::Overrun { .. } => {
                 if self.continuity == Continuity::Continuous {
                     self.continuity = Continuity::Gapped;
                 }
             }
-            SourceState::Reset => self.continuity = Continuity::SourceReset,
+            SourceHealth::Reset => self.continuity = Continuity::SourceReset,
             _ => {}
         }
         if self.continuity == before {
@@ -521,7 +546,7 @@ impl ProcessTracker {
         Some(ProcessChange {
             kind: ChangeKind::StateStatusChanged,
             cause: ChangeCause::Policy(cause),
-            evidence: IdentityEvidence::Absent,
+            evidence: IdentityEvidence::Weak,
             key: None,
             revision: base,
             ordinal: 0,
@@ -536,7 +561,7 @@ impl ProcessTracker {
     #[allow(clippy::ptr_arg)] // callers need the change buffer's capacity
     fn apply_fork(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         child_tid: Tid,
         child_tgid: Tgid,
         parent_tgid: Tgid,
@@ -565,7 +590,7 @@ impl ProcessTracker {
                         }
                         // Absent evidence for an already-known generation is
                         // the same evidence content: duplicate (SEM-17).
-                        (true, _, IdentityEvidence::Absent) => return ApplyOutcome::Duplicate,
+                        (true, _, IdentityEvidence::Weak) => return ApplyOutcome::Duplicate,
                         // Different start evidence: PID reuse, new generation.
                         // The old generation is inferred dead, never left live
                         // (M-10, invariant 1).
@@ -607,7 +632,7 @@ impl ProcessTracker {
                 handle,
                 key,
                 child_tgid,
-                matches!(evidence, IdentityEvidence::Absent),
+                matches!(evidence, IdentityEvidence::Weak),
                 match evidence {
                     IdentityEvidence::Strong(t) => Some(t),
                     _ => None,
@@ -655,7 +680,7 @@ impl ProcessTracker {
     #[allow(clippy::too_many_arguments)] // identity + birth + parent + evidence + change plumbing
     fn insert_process(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         key: ProcessKey,
         tgid: Tgid,
         provisional: bool,
@@ -698,7 +723,7 @@ impl ProcessTracker {
                 cursor: None,
                 boundary: None,
             },
-            evidence: IdentityEvidence::Absent,
+            evidence: IdentityEvidence::Weak,
             key: Some(key),
             revision: 0,
             ordinal: 0,
@@ -708,7 +733,7 @@ impl ProcessTracker {
 
     fn apply_parent_observed(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         tgid: Tgid,
         ppid: Tgid,
         changes: &mut Vec<ProcessChange>,
@@ -730,7 +755,7 @@ impl ProcessTracker {
         &mut self,
         key: ProcessKey,
         parent_tgid: Tgid,
-        handle: SourceHandle,
+        handle: SourceId,
         from_snapshot: bool,
         changes: &mut Vec<ProcessChange>,
     ) {
@@ -756,7 +781,7 @@ impl ProcessTracker {
                     cursor: None,
                     boundary: None,
                 },
-                evidence: IdentityEvidence::Absent,
+                evidence: IdentityEvidence::Weak,
                 key: Some(key),
                 revision: 0,
                 ordinal: 0,
@@ -818,7 +843,7 @@ impl ProcessTracker {
                     boundary: None,
                 }
             },
-            evidence: IdentityEvidence::Absent,
+            evidence: IdentityEvidence::Weak,
             key: Some(key),
             revision: 0,
             ordinal: 0,
@@ -935,7 +960,7 @@ impl ProcessTracker {
 
     fn apply_exec(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         tid: Tid,
         _tgid: Tgid,
         ts: u64,
@@ -972,7 +997,7 @@ impl ProcessTracker {
         ApplyOutcome::Applied
     }
 
-    fn image_changed(&self, handle: SourceHandle, key: ProcessKey) -> ProcessChange {
+    fn image_changed(&self, handle: SourceId, key: ProcessKey) -> ProcessChange {
         ProcessChange {
             kind: ChangeKind::ImageChanged,
             cause: ChangeCause::ObservedEvent {
@@ -980,7 +1005,7 @@ impl ProcessTracker {
                 cursor: None,
                 boundary: None,
             },
-            evidence: IdentityEvidence::Absent,
+            evidence: IdentityEvidence::Weak,
             key: Some(key),
             revision: 0,
             ordinal: 0,
@@ -990,7 +1015,7 @@ impl ProcessTracker {
 
     fn migrate_leader(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         pkey: ProcessKey,
         new_leader_tid: Tid,
         changes: &mut Vec<ProcessChange>,
@@ -1013,7 +1038,7 @@ impl ProcessTracker {
                     cursor: None,
                     boundary: None,
                 },
-                evidence: IdentityEvidence::Absent,
+                evidence: IdentityEvidence::Weak,
                 key: Some(ProcessKey {
                     domain: self.domain,
                     tgid: new_tgid,
@@ -1081,7 +1106,7 @@ impl ProcessTracker {
 
     fn apply_task_exit(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         tid: Tid,
         _tgid: Tgid,
         ts: u64,
@@ -1113,7 +1138,7 @@ impl ProcessTracker {
                 cursor: None,
                 boundary: None,
             },
-            evidence: IdentityEvidence::Absent,
+            evidence: IdentityEvidence::Weak,
             key: Some(pkey),
             revision: 0,
             ordinal: 0,
@@ -1131,7 +1156,7 @@ impl ProcessTracker {
 
     fn apply_process_exit(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         _tid: Tid,
         tgid: Tgid,
         ts: u64,
@@ -1166,7 +1191,7 @@ impl ProcessTracker {
 
     fn retire(
         &mut self,
-        handle: SourceHandle,
+        handle: SourceId,
         pkey: ProcessKey,
         reason: RetireReason,
         changes: &mut Vec<ProcessChange>,
@@ -1215,7 +1240,7 @@ impl ProcessTracker {
                         cursor: None,
                         boundary: None,
                     },
-                    evidence: IdentityEvidence::Absent,
+                    evidence: IdentityEvidence::Weak,
                     key: Some(*child),
                     revision: 0,
                     ordinal: 0,
@@ -1281,7 +1306,7 @@ impl ProcessTracker {
                     ChangeCause::Policy(PolicyReason::ScopeExpired)
                 }
             },
-            evidence: IdentityEvidence::Absent,
+            evidence: IdentityEvidence::Weak,
             key: Some(pkey),
             revision: 0,
             ordinal: 0,
@@ -1410,7 +1435,7 @@ impl ProcessTracker {
                                     handle: meta.source,
                                     window: meta.window,
                                 },
-                                evidence: IdentityEvidence::Absent,
+                                evidence: IdentityEvidence::Weak,
                                 key: Some(k),
                                 revision: 0,
                                 ordinal: 0,
@@ -1465,7 +1490,7 @@ impl ProcessTracker {
                         handle: meta.source,
                         window: meta.window,
                     },
-                    evidence: IdentityEvidence::Absent,
+                    evidence: IdentityEvidence::Weak,
                     key: Some(key),
                     revision: 0,
                     ordinal: 0,
@@ -1580,10 +1605,10 @@ impl ProcessTracker {
     // ---- no-grow capacity planning (E-03B) ----
 
     /// Read-only preview of the capacity needs of one observation.
-    fn preview(&self, obs: &Observation) -> Needs {
+    fn preview(&self, event: &LifecycleEvent) -> Needs {
         let mut n = Needs::default();
-        match obs {
-            Observation::Fork {
+        match event {
+            LifecycleEvent::Spawn {
                 child_tid,
                 child_tgid,
                 parent_tgid,
@@ -1655,7 +1680,7 @@ impl ProcessTracker {
                     n.changes += 1; // ParentEdgeChanged
                 }
             }
-            Observation::Exec { tid, .. } => {
+            LifecycleEvent::Exec { tid, .. } => {
                 let Some((tkey, pkey)) = self.task_of(*tid) else {
                     return n;
                 };
@@ -1677,7 +1702,11 @@ impl ProcessTracker {
                     }
                 }
             }
-            Observation::TaskExit { tid, .. } => {
+            LifecycleEvent::Exit {
+                tid,
+                scope: ExitScope::Task,
+                ..
+            } => {
                 let Some((tkey, pkey)) = self.task_of(*tid) else {
                     return n;
                 };
@@ -1697,7 +1726,11 @@ impl ProcessTracker {
                     }
                 }
             }
-            Observation::ProcessExit { tgid, .. } => {
+            LifecycleEvent::Exit {
+                tgid,
+                scope: ExitScope::Process,
+                ..
+            } => {
                 let Some(pkey) = self.current.get(tgid).copied() else {
                     return n;
                 };
@@ -1710,7 +1743,7 @@ impl ProcessTracker {
                     n.changes += p.children.len();
                 }
             }
-            Observation::ParentObserved { tgid, ppid, .. } => {
+            LifecycleEvent::ParentObserved { tgid, ppid, .. } => {
                 let Some(pkey) = self.current.get(tgid).copied() else {
                     return n;
                 };
@@ -1725,7 +1758,6 @@ impl ProcessTracker {
                     n.changes = 1; // anomaly change
                 }
             }
-            Observation::MetadataObserved { .. } | Observation::MetadataInvalidated { .. } => {}
         }
         n
     }
@@ -2175,26 +2207,23 @@ impl<'a> ProcessView<'a> {
 }
 
 impl SeenKey {
-    fn of(obs: &Observation) -> Self {
-        let meta = match obs {
-            Observation::Fork { meta, .. }
-            | Observation::Exec { meta, .. }
-            | Observation::TaskExit { meta, .. }
-            | Observation::ProcessExit { meta, .. }
-            | Observation::ParentObserved { meta, .. }
-            | Observation::MetadataObserved { meta, .. }
-            | Observation::MetadataInvalidated { meta, .. } => meta,
+    fn of(event: &LifecycleEvent) -> Self {
+        let meta = match event {
+            LifecycleEvent::Spawn { meta, .. }
+            | LifecycleEvent::Exec { meta, .. }
+            | LifecycleEvent::Exit { meta, .. }
+            | LifecycleEvent::ParentObserved { meta, .. } => meta,
         };
         match meta.cursor {
-            Some(_) => SeenKey::Cursor(meta.source, meta.cursor),
-            None => SeenKey::Content(meta.source, content_fingerprint(obs)),
+            Some(_) => SeenKey::Cursor(meta.src, meta.cursor),
+            None => SeenKey::Content(meta.src, content_fingerprint(event)),
         }
     }
 }
 
 /// Deterministic FNV-1a fingerprint of the identity-relevant payload
 /// (SEM-17: "same evidence content" = duplicate for cursor-less sources).
-fn content_fingerprint(obs: &Observation) -> u64 {
+fn content_fingerprint(event: &LifecycleEvent) -> u64 {
     const OFFSET: u64 = 0xcbf29ce484222325;
     const PRIME: u64 = 0x100000001b3;
     fn fold(mut h: u64, v: u64) -> u64 {
@@ -2204,9 +2233,8 @@ fn content_fingerprint(obs: &Observation) -> u64 {
         }
         h
     }
-    let (tag, a, b, c, d, e, f) = match obs {
-        Observation::Fork {
-            kind,
+    let (tag, a, b, c, d, e, f) = match event {
+        LifecycleEvent::Spawn {
             child_tid,
             child_tgid,
             parent_tid,
@@ -2215,24 +2243,30 @@ fn content_fingerprint(obs: &Observation) -> u64 {
             ..
         } => (
             1u64,
-            kind_tag(kind),
             child_tid.0 as u64,
             child_tgid.0 as u64,
             parent_tid.0 as u64,
             parent_tgid.0 as u64,
             evidence_tag(evidence),
+            0,
         ),
-        Observation::Exec { tid, tgid, .. } => (2, tid.0 as u64, tgid.0 as u64, 0, 0, 0, 0),
-        Observation::TaskExit { tid, tgid, .. } => (3, tid.0 as u64, tgid.0 as u64, 0, 0, 0, 0),
-        Observation::ProcessExit { tid, tgid, .. } => (4, tid.0 as u64, tgid.0 as u64, 0, 0, 0, 0),
-        Observation::ParentObserved { tgid, ppid, .. } => {
-            (5, tgid.0 as u64, ppid.0 as u64, 0, 0, 0, 0)
-        }
-        Observation::MetadataObserved { key, .. } => {
-            (6, key.tgid.0 as u64, key.generation.0, 0, 0, 0, 0)
-        }
-        Observation::MetadataInvalidated { key, .. } => {
-            (7, key.tgid.0 as u64, key.generation.0, 0, 0, 0, 0)
+        LifecycleEvent::Exec { tid, tgid, .. } => (2, tid.0 as u64, tgid.0 as u64, 0, 0, 0, 0),
+        LifecycleEvent::Exit {
+            tid, tgid, scope, ..
+        } => (
+            3,
+            tid.0 as u64,
+            tgid.0 as u64,
+            match scope {
+                ExitScope::Task => 0u64,
+                ExitScope::Process => 1u64,
+            },
+            0,
+            0,
+            0,
+        ),
+        LifecycleEvent::ParentObserved { tgid, ppid, .. } => {
+            (4, tgid.0 as u64, ppid.0 as u64, 0, 0, 0, 0)
         }
     };
     let mut h = OFFSET;
@@ -2242,32 +2276,20 @@ fn content_fingerprint(obs: &Observation) -> u64 {
     h
 }
 
-fn kind_tag(kind: &TaskKind) -> u64 {
-    match kind {
-        TaskKind::Process => 1,
-        TaskKind::Thread => 2,
-        TaskKind::Unknown => 3,
-    }
-}
-
 fn evidence_tag(evidence: &IdentityEvidence) -> u64 {
     match evidence {
         IdentityEvidence::Strong(StartTicks(t)) => 1 ^ t.wrapping_shl(1),
-        IdentityEvidence::Contextual => 2,
-        IdentityEvidence::Absent => 3,
+        IdentityEvidence::Weak => 2,
     }
 }
 
-impl Observation {
+impl LifecycleEvent {
     pub(crate) fn ts(&self) -> u64 {
-        let meta: &ObservationMeta = match self {
-            Observation::Fork { meta, .. }
-            | Observation::Exec { meta, .. }
-            | Observation::TaskExit { meta, .. }
-            | Observation::ProcessExit { meta, .. }
-            | Observation::ParentObserved { meta, .. }
-            | Observation::MetadataObserved { meta, .. }
-            | Observation::MetadataInvalidated { meta, .. } => meta,
+        let meta: &EventMeta = match self {
+            LifecycleEvent::Spawn { meta, .. }
+            | LifecycleEvent::Exec { meta, .. }
+            | LifecycleEvent::Exit { meta, .. }
+            | LifecycleEvent::ParentObserved { meta, .. } => meta,
         };
         meta.timestamp.unwrap_or(0)
     }
@@ -2276,23 +2298,17 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::evidence::TaskKind;
-    use crate::core::input::{ClockDomain, ObservationMeta, SourceHandle};
+    use crate::core::input::{ClockDomain, EventMeta, SourceId};
     use crate::core::{HistoryPolicy, TrackerConfig};
 
-    fn fork_obs(cursor: u64, ts: u64, tid: u32, tgid: u32, ticks: u64) -> Observation {
-        Observation::Fork {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn fork_obs(cursor: u64, ts: u64, tid: u32, tgid: u32, ticks: u64) -> LifecycleEvent {
+        LifecycleEvent::Spawn {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
                 cursor: Some(cursor),
-            },
-            kind: if tid == tgid {
-                TaskKind::Process
-            } else {
-                TaskKind::Thread
             },
             child_tid: Tid(tid),
             child_tgid: Tgid(tgid),
@@ -2306,7 +2322,6 @@ mod tests {
         ProcessTracker::new(TrackerConfig {
             domain: DomainId(1),
             history: HistoryPolicy::Count(2),
-            payload: crate::core::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         })
     }
@@ -2318,9 +2333,9 @@ mod tests {
         assert_eq!(o, ApplyOutcome::Applied);
         let (o, _) = t.apply(&fork_obs(1, 10, 100, 100, 1));
         assert_eq!(o, ApplyOutcome::Duplicate);
-        let (o, _) = t.apply(&Observation::Exec {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+        let (o, _) = t.apply(&LifecycleEvent::Exec {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(10),
                 clock: ClockDomain::BootMonotonic,
@@ -2366,16 +2381,15 @@ mod tests {
 
     // ---- RUN-08 batch contract (E-03A) ----
 
-    fn fork_obs2(cursor: u64, ts: u64, tid: u32, ticks: u64) -> Observation {
-        Observation::Fork {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn fork_obs2(cursor: u64, ts: u64, tid: u32, ticks: u64) -> LifecycleEvent {
+        LifecycleEvent::Spawn {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
                 cursor: Some(cursor),
             },
-            kind: TaskKind::Process,
             child_tid: Tid(tid),
             child_tgid: Tgid(tid),
             parent_tid: Tid(1),
@@ -2384,10 +2398,10 @@ mod tests {
         }
     }
 
-    fn exec_obs(cursor: u64, ts: u64, tid: u32) -> Observation {
-        Observation::Exec {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn exec_obs(cursor: u64, ts: u64, tid: u32) -> LifecycleEvent {
+        LifecycleEvent::Exec {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
@@ -2481,7 +2495,7 @@ mod tests {
     fn fallible_batch_stops_on_decode_error() {
         let mut t = tracker();
         let mut changes = Vec::new();
-        let events: Vec<Result<Observation, &str>> = vec![
+        let events: Vec<Result<LifecycleEvent, &str>> = vec![
             Ok(fork_obs2(1, 10, 100, 1)),
             Err("decode failed"),
             Ok(fork_obs2(3, 12, 200, 2)),
@@ -2504,7 +2518,7 @@ mod tests {
         let mut b = tracker();
         a.reserve(512, 512, 8, 4096, 4);
         b.reserve(512, 512, 8, 4096, 4);
-        let events: Vec<Observation> = (0..64u64)
+        let events: Vec<LifecycleEvent> = (0..64u64)
             .flat_map(|i| {
                 vec![
                     fork_obs2(i * 3 + 1, 10 + i, (100 + i % 32) as u32, 1 + i),
@@ -2546,10 +2560,11 @@ mod tests {
 
     // ---- RUN-12 history (G-01/G-02/G-04/G-05/G-07/G-07A) ----
 
-    fn process_exit_obs(cursor: u64, ts: u64, tid: u32) -> Observation {
-        Observation::ProcessExit {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn process_exit_obs(cursor: u64, ts: u64, tid: u32) -> LifecycleEvent {
+        LifecycleEvent::Exit {
+            scope: ExitScope::Process,
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
@@ -2567,7 +2582,6 @@ mod tests {
         let mut t = ProcessTracker::new(TrackerConfig {
             domain: DomainId(1),
             history: HistoryPolicy::None,
-            payload: crate::core::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         });
         t.apply(&fork_obs2(1, 10, 100, 1));
@@ -2670,16 +2684,15 @@ mod tests {
         assert!(t.invariant_errors().is_empty());
     }
 
-    fn fork_parented(cursor: u64, ts: u64, tid: u32, parent: u32) -> Observation {
-        Observation::Fork {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn fork_parented(cursor: u64, ts: u64, tid: u32, parent: u32) -> LifecycleEvent {
+        LifecycleEvent::Spawn {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
                 cursor: Some(cursor),
             },
-            kind: TaskKind::Process,
             child_tid: Tid(tid),
             child_tgid: Tgid(tid),
             parent_tid: Tid(parent),
@@ -2693,7 +2706,6 @@ mod tests {
         let mut t = ProcessTracker::new(TrackerConfig {
             domain: DomainId(1),
             history: HistoryPolicy::Count(16),
-            payload: crate::core::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         });
         // chain: 1 <- 100 <- 200 (creation lineage via fork parents).

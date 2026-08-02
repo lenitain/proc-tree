@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use crate::{
     CaptureWindow, ClockDomain, Coverage, EntryState, EntryVisibility, PartialReason,
-    SnapshotEntry, SnapshotMeta, SourceHandle, StartTicks, Tgid, Tid,
+    SnapshotEntry, SnapshotMeta, SourceId, StartTicks, Tgid, Tid,
 };
 
 /// Scan configuration.
@@ -25,7 +25,7 @@ use crate::{
 pub struct ProcScanConfig {
     pub proc_root: PathBuf,
     /// Source handle to stamp into the snapshot meta.
-    pub source: SourceHandle,
+    pub source: SourceId,
     pub epoch: u32,
     /// Capture window in the caller's clock domain.
     pub window: CaptureWindow,
@@ -39,7 +39,7 @@ impl Default for ProcScanConfig {
     fn default() -> Self {
         Self {
             proc_root: PathBuf::from("/proc"),
-            source: SourceHandle(1),
+            source: SourceId(1),
             epoch: 0,
             window: CaptureWindow {
                 from: None,

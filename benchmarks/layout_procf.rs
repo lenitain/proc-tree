@@ -6,7 +6,7 @@
 
 mod common;
 
-use proc_tree::adapter_procf::{ProcScanConfig, parse_stat, scan};
+use proc_tree::procf::{ProcScanConfig, parse_stat, scan};
 
 /// A realistic stat line with `start` at field 22.
 fn stat_line(pid: u32, comm: &str, ppid: u32, start: u64) -> String {

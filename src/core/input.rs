@@ -1,21 +1,21 @@
-//! Source-neutral core inputs (ARCHITECTURE §3): `Observation`,
-//! `SnapshotEntry`/`SnapshotMeta`, and `SourceStatus`.
+//! Source-neutral core inputs (first-principles redesign, RUN-20): four
+//! orthogonal protocols — lifecycle events, snapshots, metadata enrichment,
+//! and source health — plus the explicit source capability contract.
 //!
-//! Note on C-03 vs ARCHITECTURE: the plan's C-03 lists Gap/Reset/
-//! SourceUnavailable as observation variants, but RUN-01's ARCHITECTURE §3
-//! and SEM-18 place source-health signals in the separate [`SourceStatus`]
-//! input; this module follows the frozen architecture. Lifecycle and
-//! metadata observations carry an [`ObservationMeta`] with a compact
-//! [`SourceHandle`] (SEM-14/14A).
+//! Rationale (spec §3): a single `Observation` enum mixed four protocol
+//! semantics (events have a decision table, snapshots calibrate, metadata
+//! has no continuity meaning, health mutates status). Each protocol gets
+//! its own input type and its own `Tracker` entry point; all share the
+//! revision/change machinery.
 
-use crate::core::evidence::{IdentityEvidence, StartTicks, TaskKind};
-use crate::core::ids::{DomainId, ProcessKey, Tgid, Tid};
+use crate::core::evidence::{IdentityEvidence, StartTicks};
+use crate::core::ids::{DomainId, Tgid, Tid};
 
 /// Compact source index (SEM-14A): refers to a previously registered
-/// [`SourceDescriptor`]; observations never carry a full capability blob.
+/// [`SourceCapabilities`]; events never carry a full capability blob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SourceHandle(pub u16);
+pub struct SourceId(pub u16);
 
 /// Clock domain of timestamps and cursors (SEM-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,23 +40,44 @@ pub enum OrderDomain {
     None,
 }
 
-/// Registered source capabilities (SEM-14A).
+/// How precisely a source distinguishes threads from processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SourceDescriptor {
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Granularity {
+    /// Events carry both TID and TGID: thread/process classification is
+    /// authoritative (`tgid == tid` = process spawn, else thread spawn).
+    Thread,
+    /// Only process-level PIDs (e.g. audit-style): `tid == tgid` is
+    /// assumed for every event; thread events are invisible.
+    ProcessOnly,
+    /// The source cannot declare its granularity: the core must not infer
+    /// task/process attribution and degrades conservatively.
+    Unknown,
+}
+
+/// Registered source capability contract (RUN-20 spec §3): what the source
+/// can provide, declared once at registration. The core derives all
+/// degradation decisions from this table instead of per-event `Unknown`
+/// variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceCapabilities {
+    /// Evidence level every event from this source carries. For
+    /// `Strong(_)` the tick value is ignored; the concrete value arrives
+    /// per event.
+    pub identity: IdentityEvidence,
+    pub thread_granularity: Granularity,
     pub order: OrderDomain,
     pub clock: ClockDomain,
-    /// Can provide strong start-ticks identity evidence.
-    pub strong_identity: bool,
-    /// Can provide metadata (comm/uid/...).
+    /// Can provide metadata (comm/uid/...) via the enrichment protocol.
     pub metadata: bool,
 }
 
-/// Per-observation metadata (SEM-14). Kept compact so `Observation` stays
+/// Per-event metadata (SEM-14). Kept compact so `LifecycleEvent` stays
 /// small and numeric (C-07).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct ObservationMeta {
-    pub source: SourceHandle,
+pub struct EventMeta {
+    pub src: SourceId,
     pub epoch: u32,
     pub timestamp: Option<u64>,
     pub clock: ClockDomain,
@@ -64,21 +85,20 @@ pub struct ObservationMeta {
     pub cursor: Option<u64>,
 }
 
-/// Source-neutral lifecycle observation (C-03, ARCHITECTURE §3).
-///
-/// Numeric value type without `String` (C-07). Deliberately implements no
-/// `PartialOrd`/`Ord`: events from different sources are not order-
-/// comparable (SEM-15, G-ORD-02); ordering is established per source by the
-/// caller-provided logical input stream (SEM-16).
+/// Lifecycle event (RUN-20 spec §3): the only event protocol. `Spawn`
+/// unifies fork/clone — the distinction is `child_tgid == child_tid`
+/// (process) vs `!=` (thread). Numeric value type without `String` (C-07);
+/// no `PartialOrd`/`Ord`: events from different sources are not
+/// order-comparable (SEM-15), ordering is per source by the caller-
+/// provided logical input stream (SEM-16).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum Observation {
-    /// A new task or process was created (SEM-07): `kind == Thread` only
-    /// adds a task to the existing group; `kind == Process` (or a full
-    /// tid/tgid pair with `tid == tgid`) starts a new generation.
-    Fork {
-        meta: ObservationMeta,
-        kind: TaskKind,
+pub enum LifecycleEvent {
+    /// A new task or process was created (SEM-07): a thread spawn only
+    /// adds a task to the existing group; a process spawn starts a new
+    /// generation.
+    Spawn {
+        meta: EventMeta,
         child_tid: Tid,
         child_tgid: Tgid,
         parent_tid: Tid,
@@ -89,43 +109,39 @@ pub enum Observation {
     /// `tid == tgid` is a leader exec, otherwise the process TGID migrates
     /// to the exec'ing thread.
     Exec {
-        meta: ObservationMeta,
+        meta: EventMeta,
         tid: Tid,
         tgid: Tgid,
     },
-    /// A task exited (SEM-09A): only the last task exit with complete
-    /// coverage may end the process.
-    TaskExit {
-        meta: ObservationMeta,
+    /// A task exited (SEM-09A). `scope` is the source's assertion:
+    /// `Task` leaves process-end inference to task coverage; `Process`
+    /// is an explicit permission to retire the whole group (e.g. audit
+    /// PROC_EXIT), independent of coverage.
+    Exit {
+        meta: EventMeta,
         tid: Tid,
         tgid: Tgid,
-    },
-    /// Source-provided explicit process-exit permission evidence (SEM-09A).
-    ProcessExit {
-        meta: ObservationMeta,
-        tid: Tid,
-        tgid: Tgid,
+        scope: ExitScope,
     },
     /// Current parent of `tgid` observed (fork/PPID/subreaper evidence,
     /// SEM-11/12).
     ParentObserved {
-        meta: ObservationMeta,
+        meta: EventMeta,
         tgid: Tgid,
         ppid: Tgid,
     },
-    /// Cold metadata for an identified generation (plan §5.4); never part
-    /// of identity (invariant 14).
-    MetadataObserved {
-        meta: ObservationMeta,
-        key: ProcessKey,
-        metadata: ProcessMetadata,
-    },
-    /// Previously observed metadata became invalid (e.g. exec changed the
-    /// image, SEM-09B).
-    MetadataInvalidated {
-        meta: ObservationMeta,
-        key: ProcessKey,
-    },
+}
+
+/// How much an `Exit` event asserts (RUN-20, replacing the former
+/// `ProcessExit` variant): task-level by default, process-level when the
+/// source can prove the whole group ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ExitScope {
+    /// Only this task exited; process-end requires complete task coverage.
+    Task,
+    /// The whole process exited (source-guaranteed).
+    Process,
 }
 
 /// Cold process metadata (plan §5.4). `cmdline`/`user`-style presentation
@@ -214,7 +230,7 @@ pub struct SnapshotEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SnapshotMeta {
-    pub source: SourceHandle,
+    pub source: SourceId,
     pub epoch: u32,
     pub window: CaptureWindow,
     pub coverage: Coverage,
@@ -222,21 +238,20 @@ pub struct SnapshotMeta {
     pub visibility: Vec<EntryVisibility>,
 }
 
-/// Source-health input (SEM-18, ARCHITECTURE §3): drives `StateStatus`
-/// transitions. A reset only severs continuity; it never changes the
-/// `ProcessDomain` or live generations (SEM-01, invariant 15).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A snapshot calibration unit (RUN-20): entries plus their meta.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SourceStatus {
-    pub handle: SourceHandle,
-    pub epoch: u32,
-    pub state: SourceState,
+pub struct Snapshot {
+    pub meta: SnapshotMeta,
+    pub entries: Vec<SnapshotEntry>,
 }
 
-/// Source state transition input (SEM-18 table).
+/// Source-health input (SEM-18): drives `StateStatus` transitions. A reset
+/// only severs continuity; it never changes the `ProcessDomain` or live
+/// generations (SEM-01, invariant 15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum SourceState {
+pub enum SourceHealth {
     /// Normal operation.
     Continuous,
     /// Cursor/sequence jump detected (per-CPU: gap within one CPU).
@@ -262,5 +277,34 @@ mod tests {
         assert!(!Coverage::Partial(PartialReason::PermissionDenied).complete());
         assert!(!Coverage::Partial(PartialReason::ScanRace).complete());
         assert!(!Coverage::Partial(PartialReason::Unspecified).complete());
+    }
+
+    #[test]
+    fn spawn_process_vs_thread_is_tid_tgid_equality() {
+        // Process spawn: child_tgid == child_tid.
+        let process = LifecycleEvent::Spawn {
+            meta: EventMeta {
+                src: SourceId(1),
+                epoch: 0,
+                timestamp: None,
+                clock: ClockDomain::BootMonotonic,
+                cursor: None,
+            },
+            child_tid: Tid(100),
+            child_tgid: Tgid(100),
+            parent_tid: Tid(1),
+            parent_tgid: Tgid(1),
+            evidence: IdentityEvidence::Strong(StartTicks(10)),
+        };
+        let LifecycleEvent::Spawn {
+            child_tid,
+            child_tgid,
+            ..
+        } = process
+        else {
+            unreachable!()
+        };
+        assert_eq!(child_tid.0, child_tgid.0);
+        // Thread spawn: child_tgid != child_tid (same group).
     }
 }

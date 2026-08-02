@@ -26,32 +26,23 @@ name = "proc_tree"
 path = "src/lib.rs"
 
 [features]
-default = []
-# 0.5 兼容 API（0.6 迁移期使用，1.0 前删除，见 ADR-001）。
-# 开启后与默认 core 物理隔离，不进入 core hot path。
-compat_0_5 = ["dep:arrayvec", "dep:libc", "serde", "dep:serde_json"]
-# 0.6 core owned 类型的序列化（RUN-16 落地）。
+default = ["procf", "print"]
+# 轻量适配器（std-only）默认开：开箱即用（spec RUN-22）。
+procf = []
+print = []
+# 离线回放：生命周期事件的序列化能力（格式 crate 按需添加）。
+replay = ["serde"]
+# 唯一重量级适配器（netlink 生态）——必须显式开启。
+connector = []
+# 核心 owned 类型的序列化（spec RUN-20：replay 依赖它）。
 serde = ["dep:serde"]
-# JSON 流式输出（RUN-16，J-03）：只启用 presentation 层。
-json = ["serde", "dep:serde_json"]
-# Source adapters (RUN-14): physically isolated modules, default-off; the
-# core never depends on them (ADR-002: single-crate feature path).
-adapter_replay = []
-adapter_procf = []
-adapter_connector = []
 
 [dependencies]
-# All optional: pulled only by compat_0_5 / serde. default = [] keeps the
-# core dependency tree empty (ADR-002).
-libc = { version = "0.2", optional = true }
-arrayvec = { version = "0.7", optional = true }
+# All optional. default = [] keeps the core dependency tree minimal.
 serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
 # Core node-map hasher (ADR-005): the single std-only core dependency,
 # zero transitive deps; allowed by ADR-002 rule 1's std-only carve-out.
 foldhash = "0.2"
-# Core node-map hasher (ADR-005): the single std-only core dependency,
-# zero transitive deps; allowed by ADR-002 rule 1's std-only carve-out.
 
 [dev-dependencies]
 # Core type-layer serialization tests (RUN-05); never part of the shipped
@@ -66,18 +57,6 @@ smallvec = "1"
 # RUN-15: lock comparison (K-05) + publication-protocol model (K-07).
 parking_lot = "0.12"
 loom = "0.7"
-
-[[bench]]
-name = "baseline_0_5"
-path = "benchmarks/baseline_0_5.rs"
-harness = false
-required-features = ["compat_0_5"]
-
-[[bench]]
-name = "alloc_0_5"
-path = "benchmarks/alloc_0_5.rs"
-harness = false
-required-features = ["compat_0_5"]
 
 [[bench]]
 name = "layout_hasher"
@@ -108,7 +87,7 @@ harness = false
 name = "layout_procf"
 path = "benchmarks/layout_procf.rs"
 harness = false
-required-features = ["adapter_procf"]
+required-features = ["procf"]
 
 [[bench]]
 name = "layout_lock"
@@ -122,4 +101,4 @@ harness = false
 
 [[example]]
 name = "polling_monitor"
-required-features = ["adapter_procf"]
+required-features = ["procf"]

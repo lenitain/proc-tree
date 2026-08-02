@@ -8,14 +8,13 @@ mod common;
 
 use proc_tree::{
     CaptureWindow, ClockDomain, Coverage, DomainId, EntryState, HistoryPolicy, ProcessTracker,
-    SnapshotEntry, SnapshotMeta, SourceHandle, StopPolicy, Tgid, Tid, TrackerConfig,
+    SnapshotEntry, SnapshotMeta, SourceId, StopPolicy, Tgid, Tid, TrackerConfig,
 };
 
 fn tracker() -> ProcessTracker {
     ProcessTracker::new(TrackerConfig {
         domain: DomainId(1),
         history: HistoryPolicy::Count(64),
-        payload: proc_tree::ChangePayloadPolicy::Minimal,
         stop: StopPolicy::Continue,
     })
 }
@@ -35,7 +34,7 @@ fn entries(n: usize) -> Vec<SnapshotEntry> {
 
 fn meta() -> SnapshotMeta {
     SnapshotMeta {
-        source: SourceHandle(1),
+        source: SourceId(1),
         epoch: 0,
         window: CaptureWindow {
             from: Some(1),

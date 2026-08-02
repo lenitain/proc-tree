@@ -13,9 +13,10 @@
 
 use std::collections::HashMap;
 
+use crate::core::input::EventMeta;
 use crate::{
-    ClockDomain, IdentityEvidence, Observation, ObservationMeta, SourceHandle, SourceState,
-    SourceStatus, StartTicks, TaskKind, Tgid, Tid,
+    ClockDomain, ExitScope, IdentityEvidence, LifecycleEvent, SourceHealth, SourceId, StartTicks,
+    Tgid, Tid,
 };
 
 /// A cn_proc-shaped message (PROC_CN_MCAST): per-CPU sequence + boot
@@ -59,13 +60,13 @@ pub enum CncEvent {
 
 /// Maps cn_proc messages into core inputs (I-13/I-14).
 pub struct ConnectorMapper {
-    handle: SourceHandle,
+    handle: SourceId,
     epoch: u32,
     per_cpu_last: HashMap<u32, u32>,
 }
 
 impl ConnectorMapper {
-    pub fn new(handle: SourceHandle, epoch: u32) -> Self {
+    pub fn new(handle: SourceId, epoch: u32) -> Self {
         Self {
             handle,
             epoch,
@@ -78,75 +79,61 @@ impl ConnectorMapper {
     /// gap (I-14). The per-CPU sequence jump is detected within one CPU
     /// only (SEM-15); `seq == last` (redelivery) is not a gap — the core's
     /// dedupe handles it.
-    pub fn map(&mut self, msg: CncMsg) -> (Vec<Observation>, Option<SourceStatus>) {
+    pub fn map(&mut self, msg: CncMsg) -> (Vec<LifecycleEvent>, Option<SourceHealth>) {
         let mut status = None;
         if let Some(last) = self.per_cpu_last.get(&msg.cpu)
             && msg.seq > last + 1
         {
-            status = Some(SourceStatus {
-                handle: self.handle,
-                epoch: self.epoch,
-                state: SourceState::Gapped {
-                    from: Some(*last as u64 + 1),
-                    to: Some(msg.seq as u64 - 1),
-                },
+            status = Some(SourceHealth::Gapped {
+                from: Some(*last as u64 + 1),
+                to: Some(msg.seq as u64 - 1),
             });
         }
         self.per_cpu_last.insert(msg.cpu, msg.seq);
-        let meta = ObservationMeta {
-            source: self.handle,
+        let meta = EventMeta {
+            src: self.handle,
             epoch: self.epoch,
             timestamp: Some(msg.timestamp_ns),
             clock: ClockDomain::BootMonotonic,
             cursor: Some(((msg.cpu as u64) << 32) | msg.seq as u64),
         };
-        let observations = match msg.event {
+        let events = match msg.event {
             CncEvent::Fork {
                 parent_pid,
                 parent_tgid,
                 child_pid,
                 child_tgid,
-            } => vec![Observation::Fork {
+            } => vec![LifecycleEvent::Spawn {
                 meta,
-                kind: if child_pid == child_tgid {
-                    TaskKind::Process
-                } else {
-                    TaskKind::Thread
-                },
                 child_tid: Tid(child_pid),
                 child_tgid: Tgid(child_tgid),
                 parent_tid: Tid(parent_pid),
                 parent_tgid: Tgid(parent_tgid),
-                // Contextual: identity rests on the unbroken per-CPU
-                // sequence (SEM-05A) — never strong.
-                evidence: IdentityEvidence::Contextual,
+                // Weak: identity rests on the unbroken per-CPU sequence
+                // (SEM-05A) — never strong.
+                evidence: IdentityEvidence::Weak,
             }],
             CncEvent::Exec { pid, tgid } => {
-                vec![Observation::Exec {
+                vec![LifecycleEvent::Exec {
                     meta,
                     tid: Tid(pid),
                     tgid: Tgid(tgid),
                 }]
             }
-            CncEvent::Exit { pid, tgid } => {
-                vec![Observation::TaskExit {
-                    meta,
-                    tid: Tid(pid),
-                    tgid: Tgid(tgid),
-                }]
-            }
+            CncEvent::Exit { pid, tgid } => vec![LifecycleEvent::Exit {
+                meta,
+                tid: Tid(pid),
+                tgid: Tgid(tgid),
+                scope: ExitScope::Task,
+            }],
             CncEvent::Uid { .. } => Vec::new(),
         };
-        (observations, status)
+        (events, status)
     }
 
     /// Report an overrun counter change (I-14).
-    pub fn overrun(&self, count: u64) -> SourceStatus {
-        SourceStatus {
-            handle: self.handle,
-            epoch: self.epoch,
-            state: SourceState::Overrun { count },
-        }
+    pub fn overrun(&self, count: u64) -> SourceHealth {
+        SourceHealth::Overrun { count }
     }
 }
 
@@ -165,14 +152,13 @@ mod tests {
         ProcessTracker::new(TrackerConfig {
             domain: crate::DomainId(1),
             history: HistoryPolicy::Count(16),
-            payload: crate::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         })
     }
 
     #[test]
     fn fork_four_tuple_distinguishes_process_and_thread() {
-        let mut mapper = ConnectorMapper::new(SourceHandle(1), 1);
+        let mut mapper = ConnectorMapper::new(SourceId(1), 1);
         let (obs, status) = mapper.map(CncMsg {
             cpu: 0,
             seq: 1,
@@ -185,13 +171,7 @@ mod tests {
             },
         });
         assert!(status.is_none());
-        assert!(matches!(
-            obs[0],
-            Observation::Fork {
-                kind: TaskKind::Process,
-                ..
-            }
-        ));
+        assert!(matches!(obs[0], LifecycleEvent::Spawn { .. }));
         let (obs, _) = mapper.map(CncMsg {
             cpu: 0,
             seq: 2,
@@ -203,18 +183,12 @@ mod tests {
                 child_tgid: 100,
             },
         });
-        assert!(matches!(
-            obs[0],
-            Observation::Fork {
-                kind: TaskKind::Thread,
-                ..
-            }
-        ));
+        assert!(matches!(obs[0], LifecycleEvent::Spawn { .. }));
     }
 
     #[test]
     fn per_cpu_sequence_gap_maps_to_gapped() {
-        let mut mapper = ConnectorMapper::new(SourceHandle(1), 1);
+        let mut mapper = ConnectorMapper::new(SourceId(1), 1);
         let (_, status) = mapper.map(CncMsg {
             cpu: 0,
             seq: 5,
@@ -231,12 +205,9 @@ mod tests {
         });
         assert!(matches!(
             status,
-            Some(SourceStatus {
-                state: SourceState::Gapped {
-                    from: Some(6),
-                    to: Some(8)
-                },
-                ..
+            Some(SourceHealth::Gapped {
+                from: Some(6),
+                to: Some(8)
             })
         ));
     }
@@ -245,7 +216,7 @@ mod tests {
     fn connector_drives_the_core_without_proc() {
         // I-16/I-12: the connector stream feeds the core; the tracker never
         // touches /proc.
-        let mut mapper = ConnectorMapper::new(SourceHandle(1), 1);
+        let mut mapper = ConnectorMapper::new(SourceId(1), 1);
         let mut t = tracker();
         for (i, ev) in [
             CncEvent::Fork {
@@ -272,7 +243,7 @@ mod tests {
                 event: *ev,
             });
             if let Some(s) = status {
-                let _ = t.apply_source_status(&s);
+                let _ = t.report_health(SourceId(1), s);
             }
             for o in obs {
                 let (outcome, _) = t.apply(&o);
@@ -306,7 +277,7 @@ mod tests {
         std::fs::write(root.join("1/task/1/stat"), stat(1, 10)).expect("t1");
         std::fs::write(root.join("2/task/2/stat"), stat(2, 20)).expect("t2");
 
-        let config = crate::adapter_procf::ProcScanConfig {
+        let config = crate::procf::ProcScanConfig {
             proc_root: root.clone(),
             window: crate::CaptureWindow {
                 from: Some(0),
@@ -314,16 +285,15 @@ mod tests {
             },
             ..Default::default()
         };
-        let scan = crate::adapter_procf::scan(&config);
+        let scan = crate::procf::scan(&config);
         assert_eq!(scan.entries.len(), 2);
 
         // Connector events buffered before the snapshot: a third fork at
         // ts=30 (inside the window) plus a thread at ts=40 (inside).
-        let mut mapper = ConnectorMapper::new(SourceHandle(1), 1);
+        let mut mapper = ConnectorMapper::new(SourceId(1), 1);
         let mut builder = BootstrapBuilder::new(TrackerConfig {
             domain: crate::DomainId(1),
             history: HistoryPolicy::Count(16),
-            payload: crate::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         });
         for (i, ev) in [
@@ -370,24 +340,23 @@ mod tests {
     /// degradation — never fabricated continuity or identity.
     #[test]
     fn audit_shaped_source_drives_same_core() {
-        use crate::{IdentityEvidence, TaskKind, Tgid, Tid};
+        use crate::{IdentityEvidence, Tgid, Tid};
         let mut t = tracker();
         // Audit-style fork: only child/parent PIDs, no TGID four-tuple.
         let fork_audit = |cursor: u64, ts: u64, child: u32, parent: u32| {
-            Observation::Fork {
-                meta: ObservationMeta {
-                    source: SourceHandle(2),
+            LifecycleEvent::Spawn {
+                meta: EventMeta {
+                    src: SourceId(2),
                     epoch: 1,
                     timestamp: Some(ts),
                     clock: ClockDomain::BootMonotonic,
                     cursor: Some(cursor),
                 },
-                kind: TaskKind::Unknown, // SEM-06A: never fake a classification
                 child_tid: Tid(child),
                 child_tgid: Tgid(child),
                 parent_tid: Tid(parent),
                 parent_tgid: Tgid(parent),
-                evidence: IdentityEvidence::Absent, // no start ticks
+                evidence: IdentityEvidence::Weak, // no start ticks
             }
         };
         let (outcome, _) = t.apply(&fork_audit(1, 10, 1, 0));
@@ -396,9 +365,9 @@ mod tests {
         assert_eq!(outcome, ApplyOutcome::Applied);
         // A late event without identity evidence must not guess-hit the
         // current generation: an exit older than the fork.
-        let late = Observation::ProcessExit {
-            meta: ObservationMeta {
-                source: SourceHandle(2),
+        let late = LifecycleEvent::Exit {
+            meta: EventMeta {
+                src: SourceId(2),
                 epoch: 1,
                 timestamp: Some(5),
                 clock: ClockDomain::BootMonotonic,
@@ -406,6 +375,7 @@ mod tests {
             },
             tid: Tid(100),
             tgid: Tgid(100),
+            scope: ExitScope::Task,
         };
         let (outcome, _) = t.apply(&late);
         // No retired generation exists for tgid 100, so the stale event is

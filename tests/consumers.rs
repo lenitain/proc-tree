@@ -1,20 +1,19 @@
 //! RUN-17 (L-04/L-05): three independent consumer integrations prove the
 //! core is source-agnostic — polling, audit-shaped, and offline replay —
 //! with fsmon nowhere in sight.
-#![cfg(all(feature = "adapter_procf", feature = "adapter_replay"))]
+#![cfg(all(feature = "procf", feature = "replay"))]
 
-use proc_tree::adapter_procf::{ProcScanConfig, scan};
+use proc_tree::procf::{ProcScanConfig, scan};
 use proc_tree::{
-    BootstrapBuilder, Continuity, DomainId, HistoryPolicy, IdentityEvidence, Observation,
-    ObservationMeta, ProcessTracker, SnapshotEntry, SourceHandle, StartTicks, StopPolicy, TaskKind,
-    Tgid, Tid, TrackerConfig,
+    BootstrapBuilder, Continuity, DomainId, EventMeta, HistoryPolicy, IdentityEvidence,
+    LifecycleEvent, ProcessTracker, SnapshotEntry, SourceId, StartTicks, StopPolicy, Tgid, Tid,
+    TrackerConfig,
 };
 
 fn config() -> TrackerConfig {
     TrackerConfig {
         domain: DomainId(1),
         history: HistoryPolicy::Count(64),
-        payload: proc_tree::ChangePayloadPolicy::Minimal,
         stop: StopPolicy::Continue,
     }
 }
@@ -72,20 +71,19 @@ fn polling_consumer_drives_core() {
 #[test]
 fn audit_consumer_drives_core() {
     let mut tracker = ProcessTracker::new(config());
-    let audit_fork = |cursor: u64, ts: u64, child: u32, parent: u32| Observation::Fork {
-        meta: ObservationMeta {
-            source: SourceHandle(2),
+    let audit_fork = |cursor: u64, ts: u64, child: u32, parent: u32| LifecycleEvent::Spawn {
+        meta: EventMeta {
+            src: SourceId(2),
             epoch: 1,
             timestamp: Some(ts),
             clock: proc_tree::ClockDomain::BootMonotonic,
             cursor: Some(cursor),
         },
-        kind: TaskKind::Unknown,
         child_tid: Tid(child),
         child_tgid: Tgid(child),
         parent_tid: Tid(parent),
         parent_tgid: Tgid(parent),
-        evidence: IdentityEvidence::Absent,
+        evidence: IdentityEvidence::Weak,
     };
     assert_eq!(
         tracker.apply(&audit_fork(1, 10, 1, 0)).0,
@@ -104,34 +102,34 @@ fn audit_consumer_drives_core() {
 #[test]
 fn offline_replay_consumer_drives_core() {
     let mut tracker = ProcessTracker::new(config());
-    let replay = proc_tree::adapter_replay::Replay {
+    let replay = proc_tree::replay::Replay {
         domain: DomainId(1),
-        sources: vec![proc_tree::adapter_replay::ReplaySource {
-            descriptor: proc_tree::SourceDescriptor {
+        sources: vec![proc_tree::replay::ReplaySource {
+            capabilities: proc_tree::SourceCapabilities {
+                identity: proc_tree::IdentityEvidence::Strong(proc_tree::StartTicks(0)),
+                thread_granularity: proc_tree::Granularity::Thread,
                 order: proc_tree::OrderDomain::ClockCursor,
                 clock: proc_tree::ClockDomain::BootMonotonic,
-                strong_identity: true,
                 metadata: false,
             },
             epoch: 1,
         }],
         steps: vec![
-            proc_tree::adapter_replay::ReplayStep::Obs(Observation::Fork {
-                meta: ObservationMeta {
-                    source: SourceHandle(1),
+            proc_tree::replay::ReplayStep::Obs(LifecycleEvent::Spawn {
+                meta: EventMeta {
+                    src: SourceId(1),
                     epoch: 1,
                     timestamp: Some(10),
                     clock: proc_tree::ClockDomain::BootMonotonic,
                     cursor: Some(1),
                 },
-                kind: TaskKind::Process,
                 child_tid: Tid(1),
                 child_tgid: Tgid(1),
                 parent_tid: Tid(0),
                 parent_tgid: Tgid(0),
                 evidence: IdentityEvidence::Strong(StartTicks(1)),
             }),
-            proc_tree::adapter_replay::ReplayStep::Snap {
+            proc_tree::replay::ReplayStep::Snap {
                 entries: vec![SnapshotEntry {
                     tid: Tid(2),
                     tgid: Tgid(2),
@@ -140,7 +138,7 @@ fn offline_replay_consumer_drives_core() {
                     state: proc_tree::EntryState::Running,
                 }],
                 meta: proc_tree::SnapshotMeta {
-                    source: SourceHandle(1),
+                    source: SourceId(1),
                     epoch: 1,
                     window: proc_tree::CaptureWindow {
                         from: Some(20),
@@ -153,7 +151,7 @@ fn offline_replay_consumer_drives_core() {
             },
         ],
     };
-    let summary = proc_tree::adapter_replay::apply(&mut tracker, &replay);
+    let summary = proc_tree::replay::apply(&mut tracker, &replay);
     assert_eq!(summary.applied, 2);
     // PID 1 was swept by the complete snapshot; PID 2 is live.
     assert_eq!(tracker.live_count(), 1);

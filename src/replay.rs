@@ -1,32 +1,32 @@
 //! Deterministic replay adapter (I-01/I-02): the first reference adapter
-//! for every core test. The format carries the domain, source epoch,
+//! for every core test. The format carries the domain, source capabilities,
 //! clock/order domain and gaps (I-02) — never a stripped PID triple.
 //!
-//! Drives the core through the existing public APIs (`apply`, `reconcile`,
-//! `apply_source_status`); the same schema feeds the reference model for
+//! Drives the core through the public protocols (`apply_events`, `reconcile`,
+//! `report_health`); the same schema feeds the reference model for
 //! differential testing.
 
 use crate::{
-    DomainId, Observation, ProcessTracker, SnapshotEntry, SnapshotMeta, SourceDescriptor,
-    SourceStatus,
+    DomainId, LifecycleEvent, ProcessTracker, SnapshotEntry, SnapshotMeta, SourceCapabilities,
+    SourceHealth, SourceId,
 };
 
 /// One source of the replay: its capabilities and continuity epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaySource {
-    pub descriptor: SourceDescriptor,
+    pub capabilities: SourceCapabilities,
     pub epoch: u32,
 }
 
-/// One replay step (I-02): observation, snapshot batch, or source status.
+/// One replay step (I-02): lifecycle event, snapshot batch, or source health.
 #[derive(Debug, Clone)]
 pub enum ReplayStep {
-    Obs(Observation),
+    Obs(LifecycleEvent),
     Snap {
         entries: Vec<SnapshotEntry>,
         meta: SnapshotMeta,
     },
-    Status(SourceStatus),
+    Health(SourceHealth),
 }
 
 /// A deterministic replay: domain + sources + ordered steps.
@@ -49,7 +49,7 @@ pub struct ReplaySummary {
     pub changes: usize,
 }
 
-/// Replay a script into the tracker through the normal public APIs.
+/// Replay a script into the tracker through the normal public protocols.
 /// Deterministic for a given tracker state and replay.
 pub fn apply(tracker: &mut ProcessTracker, replay: &Replay) -> ReplaySummary {
     let mut summary = ReplaySummary::default();
@@ -57,8 +57,8 @@ pub fn apply(tracker: &mut ProcessTracker, replay: &Replay) -> ReplaySummary {
     for step in &replay.steps {
         summary.steps += 1;
         match step {
-            ReplayStep::Obs(obs) => {
-                let (outcome, mut cs) = tracker.apply(obs);
+            ReplayStep::Obs(event) => {
+                let (outcome, mut cs) = tracker.apply(event);
                 match outcome {
                     crate::ApplyOutcome::Applied => summary.applied += 1,
                     crate::ApplyOutcome::Duplicate => summary.duplicate += 1,
@@ -89,8 +89,8 @@ pub fn apply(tracker: &mut ProcessTracker, replay: &Replay) -> ReplaySummary {
                     );
                 }
             }
-            ReplayStep::Status(status) => {
-                let _ = tracker.apply_source_status(status);
+            ReplayStep::Health(health) => {
+                let _ = tracker.report_health(SourceId(0), *health);
             }
         }
     }
@@ -101,16 +101,16 @@ pub fn apply(tracker: &mut ProcessTracker, replay: &Replay) -> ReplaySummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::input::EventMeta;
     use crate::{
-        CaptureWindow, ClockDomain, Continuity, Coverage, EntryState, HistoryPolicy, OrderDomain,
-        StopPolicy, Tgid, Tid, TrackerConfig,
+        CaptureWindow, ClockDomain, Continuity, Coverage, EntryState, Granularity, HistoryPolicy,
+        IdentityEvidence, OrderDomain, StartTicks, StopPolicy, Tgid, Tid, TrackerConfig,
     };
 
     fn tracker() -> ProcessTracker {
         ProcessTracker::new(TrackerConfig {
             domain: DomainId(1),
             history: HistoryPolicy::Count(16),
-            payload: crate::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         })
     }
@@ -121,24 +121,24 @@ mod tests {
         let replay = Replay {
             domain: DomainId(1),
             sources: vec![ReplaySource {
-                descriptor: SourceDescriptor {
+                capabilities: SourceCapabilities {
+                    identity: IdentityEvidence::Strong(StartTicks(0)),
+                    thread_granularity: Granularity::Thread,
                     order: OrderDomain::ClockCursor,
                     clock: ClockDomain::BootMonotonic,
-                    strong_identity: true,
                     metadata: false,
                 },
                 epoch: 1,
             }],
             steps: vec![
-                ReplayStep::Obs(crate::Observation::Fork {
-                    meta: crate::ObservationMeta {
-                        source: crate::SourceHandle(1),
+                ReplayStep::Obs(crate::LifecycleEvent::Spawn {
+                    meta: EventMeta {
+                        src: SourceId(1),
                         epoch: 1,
                         timestamp: Some(10),
                         clock: ClockDomain::BootMonotonic,
                         cursor: Some(1),
                     },
-                    kind: crate::TaskKind::Process,
                     child_tid: Tid(1),
                     child_tgid: Tgid(1),
                     parent_tid: Tid(0),
@@ -154,7 +154,7 @@ mod tests {
                         state: EntryState::Running,
                     }],
                     meta: SnapshotMeta {
-                        source: crate::SourceHandle(1),
+                        source: SourceId(1),
                         epoch: 1,
                         window: CaptureWindow {
                             from: Some(20),
@@ -165,13 +165,9 @@ mod tests {
                         visibility: vec![],
                     },
                 },
-                ReplayStep::Status(SourceStatus {
-                    handle: crate::SourceHandle(1),
-                    epoch: 1,
-                    state: crate::SourceState::Gapped {
-                        from: Some(31),
-                        to: Some(40),
-                    },
+                ReplayStep::Health(SourceHealth::Gapped {
+                    from: Some(31),
+                    to: Some(40),
                 }),
             ],
         };
@@ -187,7 +183,7 @@ mod tests {
             s1.steps,
             t1.live_count()
         );
-        assert_eq!(s1.applied, 2, "one fork + one snapshot");
+        assert_eq!(s1.applied, 2, "one spawn + one snapshot");
         assert_eq!(s1.rejected, 0);
         // The complete snapshot contains only PID 2: PID 1 was swept.
         assert_eq!(t1.live_count(), 1);

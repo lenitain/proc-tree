@@ -3,7 +3,7 @@
 
 use crate::core::evidence::IdentityEvidence;
 use crate::core::ids::{ProcessKey, Tgid};
-use crate::core::input::{CaptureWindow, SourceHandle};
+use crate::core::input::{CaptureWindow, SourceId};
 
 /// Per-item result of applying one observation or snapshot (C-06A, §11).
 ///
@@ -74,19 +74,19 @@ pub enum ChangeCause {
     /// Caused by a lifecycle observation on a source with explicit
     /// event capability.
     ObservedEvent {
-        handle: SourceHandle,
+        handle: SourceId,
         cursor: Option<u64>,
         boundary: Option<u64>,
     },
     /// Caused by a snapshot observation (first appearance, edge refresh,
     /// complete-sweep retirement).
     ObservedSnapshot {
-        handle: SourceHandle,
+        handle: SourceId,
         window: CaptureWindow,
     },
     /// Caused by a reconcile diff (identity conflict, evidence upgrade).
     ReconcileDiff {
-        handle: SourceHandle,
+        handle: SourceId,
         window: CaptureWindow,
     },
     /// Inferred from a semantic rule (e.g. last task exited).
@@ -183,15 +183,6 @@ pub struct TerminalSummary {
 /// - [`ChangePayloadPolicy::AttachTerminalMetadata`] moves the cold metadata
 ///   into the terminal payload for callers that need a stable snapshot.
 ///
-/// The policy only changes payload; identity-safety state is never disabled
-/// by it (SEM-23).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ChangePayloadPolicy {
-    Minimal,
-    AttachTerminalMetadata,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,11 +201,11 @@ mod tests {
         let event_retired = ProcessChange {
             kind: ChangeKind::ProcessRetired,
             cause: ChangeCause::ObservedEvent {
-                handle: SourceHandle(1),
+                handle: SourceId(1),
                 cursor: Some(9),
                 boundary: Some(10),
             },
-            evidence: IdentityEvidence::Contextual,
+            evidence: IdentityEvidence::Weak,
             key: Some(key),
             revision: 4,
             ordinal: 0,
@@ -223,7 +214,7 @@ mod tests {
         let sweep_retired = ProcessChange {
             kind: ChangeKind::ProcessRetired,
             cause: ChangeCause::ObservedSnapshot {
-                handle: SourceHandle(1),
+                handle: SourceId(1),
                 window: CaptureWindow {
                     from: Some(1),
                     to: Some(2),

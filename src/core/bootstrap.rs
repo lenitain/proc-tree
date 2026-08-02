@@ -8,7 +8,7 @@
 
 use crate::core::TrackerConfig;
 use crate::core::batch::CapacityKind;
-use crate::core::input::{Observation, ObservationMeta, SnapshotEntry, SnapshotMeta, SourceHandle};
+use crate::core::input::{EventMeta, LifecycleEvent, SnapshotEntry, SnapshotMeta, SourceId};
 use crate::core::output::{ApplyOutcome, ProcessChange};
 use crate::core::tracker::ProcessTracker;
 
@@ -34,7 +34,7 @@ pub struct BootstrapReport {
     pub replayed: usize,
     /// Buffered observations past the barrier; the caller applies them to
     /// the published tracker through the normal path (F-03 step 5).
-    pub remaining: Vec<Observation>,
+    pub remaining: Vec<LifecycleEvent>,
     /// True when no reliable barrier existed and the replay was best-effort;
     /// continuity is not upgraded (F-04).
     pub best_effort: bool,
@@ -48,7 +48,7 @@ pub struct BootstrapReport {
 /// replayed to the barrier, and the caller swaps it in with one write lock.
 pub struct BootstrapBuilder {
     config: TrackerConfig,
-    buffered: Vec<Observation>,
+    buffered: Vec<LifecycleEvent>,
 }
 
 impl BootstrapBuilder {
@@ -62,7 +62,7 @@ impl BootstrapBuilder {
 
     /// Buffer an observation received before the snapshot was captured.
     /// Buffered observations are replayed into the candidate in order.
-    pub fn buffer(&mut self, obs: Observation) {
+    pub fn buffer(&mut self, obs: LifecycleEvent) {
         self.buffered.push(obs);
     }
 
@@ -106,7 +106,7 @@ impl BootstrapBuilder {
         // reliable barrier the replay is best-effort and continuity is not
         // upgraded). A cursor regression within one source violates the
         // ordering contract (SEM-16) and aborts the bootstrap (F-03A).
-        let mut last_cursor: std::collections::HashMap<SourceHandle, u64> =
+        let mut last_cursor: std::collections::HashMap<SourceId, u64> =
             std::collections::HashMap::new();
         for obs in self.buffered {
             let inside = match barrier {
@@ -123,7 +123,7 @@ impl BootstrapBuilder {
             let meta = obs.meta();
             if let Some(cursor) = meta.cursor
                 && last_cursor
-                    .get(&meta.source)
+                    .get(&meta.src)
                     .is_some_and(|prev| cursor < *prev)
             {
                 // Cursor regression within one source violates the ordering
@@ -132,7 +132,7 @@ impl BootstrapBuilder {
                 return Err(BootstrapError::ReplayError);
             }
             if let Some(cursor) = meta.cursor {
-                last_cursor.insert(meta.source, cursor);
+                last_cursor.insert(meta.src, cursor);
             }
             let (outcome, mut cs) = candidate.apply(&obs);
             if let ApplyOutcome::Rejected(_) = outcome {
@@ -163,16 +163,13 @@ impl BootstrapBuilder {
     }
 }
 
-impl Observation {
-    fn meta(&self) -> &ObservationMeta {
+impl LifecycleEvent {
+    fn meta(&self) -> &EventMeta {
         match self {
-            Observation::Fork { meta, .. }
-            | Observation::Exec { meta, .. }
-            | Observation::TaskExit { meta, .. }
-            | Observation::ProcessExit { meta, .. }
-            | Observation::ParentObserved { meta, .. }
-            | Observation::MetadataObserved { meta, .. }
-            | Observation::MetadataInvalidated { meta, .. } => meta,
+            LifecycleEvent::Spawn { meta, .. }
+            | LifecycleEvent::Exec { meta, .. }
+            | LifecycleEvent::Exit { meta, .. }
+            | LifecycleEvent::ParentObserved { meta, .. } => meta,
         }
     }
 }

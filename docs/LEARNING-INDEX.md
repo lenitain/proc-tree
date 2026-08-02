@@ -230,8 +230,8 @@ ADR-003。**"孩子会很多"是直觉，"测量后是 8 个"是事实**。
 
 ## RUN-14：三个 adapter
 
-**问题**：核心完成了，但"来源无关"要证明。写法：`adapter_replay` /
-`adapter_procf` / `adapter_connector` 三个 feature 门控模块，各自把来源
+**问题**：核心完成了，但"来源无关"要证明。写法：`replay` /
+`procf` / `connector` 三个 feature 门控模块，各自把来源
 数据规范化为 `Observation` / `SnapshotEntry`。**为什么 feature 门控**：
 核心默认依赖树保持空（ADR-002），adapter 永远不进默认构建。这就是
 "核心不依赖 adapter"从架构图变成编译器事实的过程。

@@ -306,30 +306,28 @@ impl ProcessTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::evidence::{IdentityEvidence, StartTicks, TaskKind};
+    use crate::core::evidence::{IdentityEvidence, StartTicks};
     use crate::core::ids::{DomainId, Generation, Tid};
-    use crate::core::input::{ClockDomain, Observation, ObservationMeta, SourceHandle};
+    use crate::core::input::{ClockDomain, EventMeta, ExitScope, LifecycleEvent, SourceId};
     use crate::core::{HistoryPolicy, StopPolicy, TrackerConfig};
 
     fn tracker() -> ProcessTracker {
         ProcessTracker::new(TrackerConfig {
             domain: DomainId(1),
             history: HistoryPolicy::Count(16),
-            payload: crate::core::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         })
     }
 
-    fn fork(cursor: u64, ts: u64, tid: u32, parent: u32) -> Observation {
-        Observation::Fork {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn fork(cursor: u64, ts: u64, tid: u32, parent: u32) -> LifecycleEvent {
+        LifecycleEvent::Spawn {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
                 cursor: Some(cursor),
             },
-            kind: TaskKind::Process,
             child_tid: Tid(tid),
             child_tgid: Tgid(tid),
             parent_tid: Tid(parent),
@@ -338,10 +336,10 @@ mod tests {
         }
     }
 
-    fn process_exit(cursor: u64, ts: u64, tid: u32) -> Observation {
-        Observation::ProcessExit {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn process_exit(cursor: u64, ts: u64, tid: u32) -> LifecycleEvent {
+        LifecycleEvent::Exit {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
@@ -349,6 +347,7 @@ mod tests {
             },
             tid: Tid(tid),
             tgid: Tgid(tid),
+            scope: ExitScope::Process,
         }
     }
 

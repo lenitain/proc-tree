@@ -14,10 +14,9 @@
 //! separately without revisions.
 
 use crate::{
-    ApplyOutcome, ClockDomain, Continuity, Coverage, DomainId, HistoryPolicy, IdentityEvidence,
-    Observation as CoreObs, ObservationMeta, PartialReason, ProcessTracker, SourceHandle,
-    SourceState, SourceStatus, StartTicks, TaskCoverage, TaskKind, Tgid as CoreTgid,
-    Tid as CoreTid, TrackerConfig,
+    ApplyOutcome, ClockDomain, Continuity, Coverage, DomainId, EventMeta, ExitScope, HistoryPolicy,
+    IdentityEvidence, LifecycleEvent as CoreObs, PartialReason, ProcessTracker, SourceHealth,
+    SourceId, StartTicks, TaskCoverage, Tgid as CoreTgid, Tid as CoreTid, TrackerConfig,
 };
 
 use super::fixture::Evidence;
@@ -26,9 +25,9 @@ use super::model::{ApplyOutcome as TkOutcome, Observation as TkObs, ReferenceMod
 
 // ---- conversions (testkit fixture -> core inputs) ----
 
-fn meta(source: u32, cursor: u64, ts: u64) -> ObservationMeta {
-    ObservationMeta {
-        source: SourceHandle(source as u16),
+fn meta(source: u32, cursor: u64, ts: u64) -> EventMeta {
+    EventMeta {
+        src: SourceId(source as u16),
         epoch: 0,
         timestamp: Some(ts),
         clock: ClockDomain::BootMonotonic,
@@ -39,7 +38,7 @@ fn meta(source: u32, cursor: u64, ts: u64) -> ObservationMeta {
 fn to_core_evidence(e: Evidence) -> IdentityEvidence {
     match e {
         Evidence::Strong(t) => IdentityEvidence::Strong(StartTicks(t)),
-        Evidence::Absent => IdentityEvidence::Absent,
+        Evidence::Absent => IdentityEvidence::Weak,
     }
 }
 
@@ -59,7 +58,7 @@ fn to_core_entry(e: &super::model::SnapshotEntry) -> crate::SnapshotEntry {
 
 fn to_core_meta(snap: &super::model::Snapshot) -> crate::SnapshotMeta {
     crate::SnapshotMeta {
-        source: SourceHandle(1),
+        source: SourceId(1),
         epoch: 0,
         window: crate::CaptureWindow {
             from: Some(snap.window.0),
@@ -93,13 +92,8 @@ fn to_core_obs(o: &TkObs) -> CoreObs {
             parent_tgid,
             evidence,
             ..
-        } => CoreObs::Fork {
+        } => CoreObs::Spawn {
             meta: meta(*source, *id, *ts),
-            kind: if child_tid.0 == child_tgid.0 {
-                TaskKind::Process
-            } else {
-                TaskKind::Thread
-            },
             child_tid: CoreTid(child_tid.0),
             child_tgid: CoreTgid(child_tgid.0),
             parent_tid: CoreTid(parent_tid.0),
@@ -125,10 +119,11 @@ fn to_core_obs(o: &TkObs) -> CoreObs {
             tid,
             tgid,
             ..
-        } => CoreObs::TaskExit {
+        } => CoreObs::Exit {
             meta: meta(*source, *id, *ts),
             tid: CoreTid(tid.0),
             tgid: CoreTgid(tgid.0),
+            scope: ExitScope::Task,
         },
         TkObs::ProcessExit {
             id,
@@ -137,10 +132,11 @@ fn to_core_obs(o: &TkObs) -> CoreObs {
             tid,
             tgid,
             ..
-        } => CoreObs::ProcessExit {
+        } => CoreObs::Exit {
             meta: meta(*source, *id, *ts),
             tid: CoreTid(tid.0),
             tgid: CoreTgid(tgid.0),
+            scope: ExitScope::Process,
         },
         TkObs::ParentObserved {
             id,
@@ -328,7 +324,6 @@ fn new_tracker() -> ProcessTracker {
     ProcessTracker::new(TrackerConfig {
         domain: DomainId(1),
         history: HistoryPolicy::None,
-        payload: crate::ChangePayloadPolicy::Minimal,
         stop: crate::core::batch::StopPolicy::Continue,
     })
 }
@@ -482,16 +477,12 @@ fn assert_status_diff() {
     };
 
     // Baseline continuous; a gap downgrades to Gapped once.
-    let gap = SourceStatus {
-        handle: SourceHandle(1),
-        epoch: 0,
-        state: SourceState::Gapped {
-            from: Some(1),
-            to: Some(2),
-        },
+    let gap = SourceHealth::Gapped {
+        from: Some(1),
+        to: Some(2),
     };
     tk.apply_gap();
-    let c = tr.apply_source_status(&gap).expect("gap change");
+    let c = tr.report_health(SourceId(1), gap).expect("gap change");
     assert_eq!(c.kind, crate::ChangeKind::StateStatusChanged);
     check(
         "gap",
@@ -502,18 +493,14 @@ fn assert_status_diff() {
     // Second gap while already gapped: no change, no revision bump.
     let before = tr.revision();
     tk.apply_gap();
-    assert!(tr.apply_source_status(&gap).is_none());
+    assert!(tr.report_health(SourceId(1), gap).is_none());
     assert_eq!(tr.revision(), before, "no-op gap must not bump revision");
 
     // Reset sets SourceReset; repeated reset is still a change (always
     // bumps the tracker revision, matching the reference's reset).
-    let reset = SourceStatus {
-        handle: SourceHandle(1),
-        epoch: 0,
-        state: SourceState::Reset,
-    };
+    let reset = SourceHealth::Reset;
     tk.apply_reset();
-    assert!(tr.apply_source_status(&reset).is_some());
+    assert!(tr.report_health(SourceId(1), reset).is_some());
     check(
         "reset",
         cont_tk(tk.status().continuity),

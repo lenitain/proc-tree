@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 0.7 (zero-compat redesign, in progress)
+
+### Added
+
+- **Four orthogonal input protocols** (ADR-007): `LifecycleEvent`
+  (Spawn/Exec/Exit/ParentObserved) via `apply_events`, `Snapshot` via
+  `reconcile`, `ProcessMetadata` via `enrich`, `SourceHealth` via
+  `report_health` — replacing the mixed `Observation` enum.
+- **Source capability contract**: `register_source(SourceCapabilities) ->
+  SourceId`; `IdentityEvidence` collapsed to Strong(StartTicks)/Weak;
+  `TaskKind` removed.
+- **Feature layout**: `default = ["procf", "print"]`; `replay`, `connector`,
+  `serde` opt in.
+
+### Removed
+
+- `compat_0_5` feature, 0.5 legacy modules, lossy migration layer,
+  `ChangePayloadPolicy`, single-event apply, 0.5 tests and baselines.
+
 ## [Unreleased] - 0.6 (in progress)
 
 ### Added
@@ -25,9 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocation-freed owned snapshots for cross-thread hand-off.
 - **Concurrent wrapper**: `SharedProcessTracker` (RUN-15) — guard-bound read
   transactions, single-write-lock transactions, lock-outside bootstrap.
-- **Adapters**: `adapter_replay` (offline replay), `adapter_procf`
+- **Adapters**: `replay` (offline replay), `procf`
   (`/proc` scanning with honest coverage + metadata enrichment),
-  `adapter_connector` (audit-style connector mapper); all default-off
+  `connector` (audit-style connector mapper); all default-off
   features.
 - **Presentation**: pstree formatter (explicit-stack DFS), streaming JSON
   (`json` feature), refreshable username resolver, comm search.

@@ -11,18 +11,21 @@ Linux process tree — snapshot from /proc, incremental maintenance via fork/exe
 
 **proc-tree** provides a unified interface for maintaining a Linux process tree with O(1) child lookups, incremental updates from process events, and ancestry chain queries. It supports one-shot snapshots from `/proc` and incremental updates via fork/exec/exit events, with thread-safe storage.
 
-> **Status:** 0.6 is an in-progress rewrite towards a source-agnostic process
-> topology state machine (see `docs/LEARNING-INDEX.md` for the rewrite log, and
-> `docs/` for the full specification set: `SEMANTICS.md`, `ARCHITECTURE.md`, ADR-00x,
-> `MIGRATION-0.5.md`, `BASELINE-0.5.md`, `API-0.6.md`, `RELEASE-CHECKLIST.md`).
-> The 0.5 API below is preserved behind
-> the `compat_0_5` feature for migration. PID reuse detection and real-time
-> proc-connector event integration are *not* implemented in 0.5 — they are
-> targets of the 0.6 core.
+> **Status:** zero-compat redesign (ADR-007): source-agnostic process topology
+> state machine with four orthogonal input protocols (`LifecycleEvent` /
+> `Snapshot` / `ProcessMetadata` / `SourceHealth`), explicit source capability
+> contract, generation-safe identity and zero-allocation batch paths.
+> See `docs/` for the specification set: `SEMANTICS.md`, `ARCHITECTURE.md`,
+> ADR-00x, `API-0.6.md`, `RELEASE-CHECKLIST.md`, `BASELINE-0.5.md` (history).
 
 ### Why proc-tree?
 
-Unlike simple process listing tools that only show a point-in-time snapshot, **proc-tree** maintains an in-memory process tree that can be incrementally updated as processes fork, exec, and exit. This makes it ideal for tools that need to track process hierarchies over time, build ancestry chains, or find processes by name or user.
+Unlike simple process listing tools that only show a point-in-time snapshot,
+**proc-tree** maintains an in-memory process topology state machine that is
+incrementally updated from source-agnostic inputs — `/proc` snapshots,
+lifecycle events, offline replays — with generation-safe identity (the same
+raw PID's old and new life never collide), deterministic semantics and
+zero-allocation batch paths.
 
 ## Usage
 
@@ -30,86 +33,62 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-proc-tree = "0.5.0"
+proc-tree = "0.7"   # default features: procf (polling) + print (pstree)
 ```
 
 ### Requirements
 
-- Linux with `/proc` filesystem
+- Linux with `/proc` filesystem (the core itself never touches `/proc`; the
+  `procf` adapter does)
 - No special capabilities required
 
-This crate is Linux-only and will fail to compile on other platforms.
-
-### Quick start
+### Quick start (polling)
 
 ```rust
-use proc_tree::{DefaultStore, snapshot, resolve, display};
+use proc_tree::{
+    BootstrapBuilder, ProcessTracker, TrackerConfig,
+    procf::{ProcScanConfig, scan},
+};
 
-let store = DefaultStore::new(600);  // TTL in seconds
-snapshot(&store).expect("failed to read /proc");
+let config = TrackerConfig::default();
+let mut tracker = ProcessTracker::new(config);
 
-// Resolve any PID
-let info = resolve(&store, 1).unwrap();
-println!("PID 1: {} ({})", info.comm(), info.user());  // "systemd" (binary name)
-println!("PID 1 cmd: {}", info.cmd());  // "/usr/lib/systemd/systemd --user" (full cmdline)
+// Adopt a snapshot atomically (bootstrap), then keep calibrating.
+let scan = scan(&ProcScanConfig { proc_root: "/proc".into(), ..Default::default() });
+let builder = BootstrapBuilder::new(config);
+let (tracker, report, _) = builder.build(scan.entries, &scan.meta).expect("bootstrap");
 
-// Render pstree-style tree
-println!("{}", display(&store, 1));
+// Poll loop: reconcile new snapshots, apply lifecycle events.
+let scan = scan(&ProcScanConfig { proc_root: "/proc".into(), ..Default::default() });
+let changes = tracker.reconcile(scan.entries, &scan.meta).1;
 ```
 
-### Process matching
-
-Use `comm()` for process tree matching — it returns the binary name from `/proc/pid/comm`:
+### Lifecycle events
 
 ```rust
-use proc_tree::{DefaultStore, snapshot, is_descendant, find_by_cmd};
+use proc_tree::{LifecycleEvent, EventMeta, SourceId, StartTicks, Tid, Tgid, IdentityEvidence};
 
-let store = DefaultStore::new(600);
-snapshot(&store).expect("failed to read /proc");
-
-// Check if current process is a descendant of "bash"
-let my_pid = std::process::id();
-if is_descendant(&store, my_pid, "bash") {
-    println!("Running under bash");
-}
-
-// Find all bash processes
-let bash_pids = find_by_cmd(&store, "bash");
+tracker.apply(&LifecycleEvent::Spawn {
+    meta: EventMeta { src: SourceId(1), epoch: 0, timestamp: None,
+                      clock: proc_tree::ClockDomain::BootMonotonic, cursor: None },
+    child_tid: Tid(100), child_tgid: Tgid(100),
+    parent_tid: Tid(1), parent_tgid: Tgid(1),
+    evidence: IdentityEvidence::Strong(StartTicks(1234)),
+});
 ```
 
-### Ancestry chains
-
-`build_chain_string()` returns a JSON array, `build_chain_links()` returns `Vec<ProcessLink>`:
+### Queries (zero I/O)
 
 ```rust
-use proc_tree::{DefaultStore, snapshot, build_chain_string, build_chain_links};
-
-let store = DefaultStore::new(600);
-snapshot(&store).expect("failed to read /proc");
-
-let my_pid = std::process::id();
-
-// JSON string (for logging / serialization)
-let json = build_chain_string(&store, my_pid);
-println!("{}", json);
-// [{"pid":1234,"comm":"touch","cmd":"touch /tmp/foo","user":"root"}, ...]
-
-// Structured data (for programmatic access)
-let links = build_chain_links(&store, my_pid);
-for link in &links {
-    println!("{} ({})", link.comm(), link.user());
-}
+let view = tracker.view();                    // one committed revision
+let key = view.current(Tgid(100)).expect("current");
+let (chain, end) = view.ancestors(key, proc_tree::AncestorMode::CurrentParent);
+let owned = view.export_owned(key);           // owned snapshot for hand-off
 ```
 
-### Serde support (0.5 compat)
+### Concurrent reads
 
-The 0.5 API (`ProcessInfo`, `ProcessLink`) supports `Serialize`/`Deserialize`
-when the `compat_0_5` feature is enabled (it bundles serde, as 0.5 did):
-
-```toml
-[dependencies]
-proc-tree = { version = "0.6", features = ["compat_0_5"] }
+```rust
+let shared = proc_tree::SharedProcessTracker::with_config(config);
+let read = shared.read();                     // guard-bound revision-pinned view
 ```
-
-The 0.6 core itself has no default features and ships no serde/JSON in its
-default dependency tree.

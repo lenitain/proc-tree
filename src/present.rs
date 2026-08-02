@@ -62,7 +62,7 @@ pub fn pstree_string(view: &ReadView, root: ProcessKey) -> String {
 /// Streaming JSON array of process objects (J-03): no intermediate
 /// `Vec<OwnedProcess>`. Each object: `pid`, `ppid`, optional `comm`, and
 /// `children` (recursively).
-#[cfg(feature = "json")]
+#[cfg(feature = "print")]
 pub fn write_json<W: std::io::Write>(
     w: &mut W,
     view: &ReadView,
@@ -178,31 +178,28 @@ pub fn find_by_comm(view: &ReadView, needle: &str) -> Vec<ProcessKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::input::{ClockDomain, ObservationMeta, SourceHandle};
+    use crate::core::input::{ClockDomain, EventMeta, SourceId};
     use crate::core::{
-        DomainId, HistoryPolicy, IdentityEvidence, StartTicks, StopPolicy, TaskKind, Tgid, Tid,
-        TrackerConfig,
+        DomainId, HistoryPolicy, IdentityEvidence, StartTicks, StopPolicy, Tgid, Tid, TrackerConfig,
     };
 
     fn tracker() -> crate::ProcessTracker {
         crate::ProcessTracker::new(TrackerConfig {
             domain: DomainId(1),
             history: HistoryPolicy::Count(16),
-            payload: crate::core::ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         })
     }
 
-    fn fork(cursor: u64, ts: u64, tid: u32, parent: u32) -> crate::Observation {
-        crate::Observation::Fork {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
+    fn fork(cursor: u64, ts: u64, tid: u32, parent: u32) -> crate::LifecycleEvent {
+        crate::LifecycleEvent::Spawn {
+            meta: EventMeta {
+                src: SourceId(1),
                 epoch: 0,
                 timestamp: Some(ts),
                 clock: ClockDomain::BootMonotonic,
                 cursor: Some(cursor),
             },
-            kind: TaskKind::Process,
             child_tid: Tid(tid),
             child_tgid: Tgid(tid),
             parent_tid: Tid(parent),
@@ -225,7 +222,7 @@ mod tests {
         assert!(out.contains("200"), "grandchild line");
     }
 
-    #[cfg(feature = "json")]
+    #[cfg(feature = "print")]
     #[test]
     fn json_writes_streaming_shape() {
         let mut t = tracker();
@@ -250,34 +247,20 @@ mod tests {
         let view = t.view();
         let key1 = view.current(Tgid(1)).expect("1");
         let key100 = view.current(Tgid(100)).expect("100");
-        t.apply(&crate::Observation::MetadataObserved {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
-                epoch: 0,
-                timestamp: Some(20),
-                clock: ClockDomain::BootMonotonic,
-                cursor: Some(3),
-            },
-            key: key1,
-            metadata: crate::ProcessMetadata {
+        t.enrich(
+            key1,
+            Some(crate::ProcessMetadata {
                 comm: Some("init".into()),
                 uid: None,
-            },
-        });
-        t.apply(&crate::Observation::MetadataObserved {
-            meta: ObservationMeta {
-                source: SourceHandle(1),
-                epoch: 0,
-                timestamp: Some(21),
-                clock: ClockDomain::BootMonotonic,
-                cursor: Some(4),
-            },
-            key: key100,
-            metadata: crate::ProcessMetadata {
+            }),
+        );
+        t.enrich(
+            key100,
+            Some(crate::ProcessMetadata {
                 comm: Some("bash".into()),
                 uid: None,
-            },
-        });
+            }),
+        );
         let view = t.view();
         let hits = find_by_comm(&view, "bash");
         assert_eq!(hits, vec![key100]);

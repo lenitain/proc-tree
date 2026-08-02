@@ -1,13 +1,13 @@
 //! Programming-error surface for the core API (not per-item outcomes;
 //! those are [`crate::core::output::ApplyOutcome`]).
 
-use crate::core::input::SourceHandle;
+use crate::core::input::SourceId;
 
 /// A misuse/contract violation the caller must fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// The [`SourceHandle`] was never registered.
-    UnknownSource(SourceHandle),
+    /// The [`SourceId`] was never registered.
+    UnknownSource(SourceId),
     /// The observation/snapshot targets a different domain than the tracker.
     DomainMismatch,
     /// A no-grow capacity contract was exhausted.

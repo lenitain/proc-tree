@@ -7,8 +7,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proc_tree::{
-    ClockDomain, DomainId, HistoryPolicy, IdentityEvidence, Observation, ObservationMeta,
-    ProcessTracker, SourceHandle, StartTicks, StopPolicy, TaskKind, Tgid, Tid, TrackerConfig,
+    ClockDomain, DomainId, EventMeta, ExitScope, HistoryPolicy, IdentityEvidence, LifecycleEvent,
+    ProcessTracker, SourceId, StartTicks, StopPolicy, Tgid, Tid, TrackerConfig,
 };
 
 struct Counting;
@@ -34,9 +34,9 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
-fn meta(cursor: u64, ts: u64) -> ObservationMeta {
-    ObservationMeta {
-        source: SourceHandle(1),
+fn meta(cursor: u64, ts: u64) -> EventMeta {
+    EventMeta {
+        src: SourceId(1),
         epoch: 0,
         timestamp: Some(ts),
         clock: ClockDomain::BootMonotonic,
@@ -44,10 +44,9 @@ fn meta(cursor: u64, ts: u64) -> ObservationMeta {
     }
 }
 
-fn fork(cursor: u64, ts: u64, tid: u32, parent: u32, ticks: u64) -> Observation {
-    Observation::Fork {
+fn fork(cursor: u64, ts: u64, tid: u32, parent: u32, ticks: u64) -> LifecycleEvent {
+    LifecycleEvent::Spawn {
         meta: meta(cursor, ts),
-        kind: TaskKind::Process,
         child_tid: Tid(tid),
         child_tgid: Tgid(tid),
         parent_tid: Tid(parent),
@@ -56,10 +55,9 @@ fn fork(cursor: u64, ts: u64, tid: u32, parent: u32, ticks: u64) -> Observation 
     }
 }
 
-fn thread_fork(cursor: u64, ts: u64, tid: u32, tgid: u32) -> Observation {
-    Observation::Fork {
+fn thread_fork(cursor: u64, ts: u64, tid: u32, tgid: u32) -> LifecycleEvent {
+    LifecycleEvent::Spawn {
         meta: meta(cursor, ts),
-        kind: TaskKind::Thread,
         child_tid: Tid(tid),
         child_tgid: Tgid(tgid),
         parent_tid: Tid(tgid),
@@ -68,24 +66,26 @@ fn thread_fork(cursor: u64, ts: u64, tid: u32, tgid: u32) -> Observation {
     }
 }
 
-fn task_exit(cursor: u64, ts: u64, tid: u32, tgid: u32) -> Observation {
-    Observation::TaskExit {
+fn task_exit(cursor: u64, ts: u64, tid: u32, tgid: u32) -> LifecycleEvent {
+    LifecycleEvent::Exit {
         meta: meta(cursor, ts),
         tid: Tid(tid),
+        scope: ExitScope::Task,
         tgid: Tgid(tgid),
     }
 }
 
-fn process_exit(cursor: u64, ts: u64, tid: u32) -> Observation {
-    Observation::ProcessExit {
+fn process_exit(cursor: u64, ts: u64, tid: u32) -> LifecycleEvent {
+    LifecycleEvent::Exit {
         meta: meta(cursor, ts),
         tid: Tid(tid),
+        scope: ExitScope::Task,
         tgid: Tgid(tid),
     }
 }
 
-fn exec(cursor: u64, ts: u64, tid: u32) -> Observation {
-    Observation::Exec {
+fn exec(cursor: u64, ts: u64, tid: u32) -> LifecycleEvent {
+    LifecycleEvent::Exec {
         meta: meta(cursor, ts),
         tid: Tid(tid),
         tgid: Tgid(tid),
@@ -94,7 +94,7 @@ fn exec(cursor: u64, ts: u64, tid: u32) -> Observation {
 
 /// Realistic steady-state workload: bounded tree with thread churn and
 /// occasional exits. Every cursor is unique.
-fn workload(rounds: usize) -> Vec<Observation> {
+fn workload(rounds: usize) -> Vec<LifecycleEvent> {
     let mut out = Vec::new();
     let mut c = 0u64;
     for r in 0..rounds {
@@ -128,7 +128,6 @@ fn tracker() -> ProcessTracker {
     ProcessTracker::new(TrackerConfig {
         domain: DomainId(1),
         history: HistoryPolicy::Count(64),
-        payload: proc_tree::ChangePayloadPolicy::Minimal,
         stop: StopPolicy::Continue,
     })
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# RUN-00/01 baseline: one-command reproducible behavior record for proc-tree.
+# First-principles redesign gate (RUN-23): one-command reproducible
+# verification for the zero-compat proc-tree.
 #
-# Usage:  bash scripts/baseline-0.5.sh
-# Scope:  read-only checks against the baseline + RUN-01 feature layout.
-#         Known failures are reported, not fatal, so this script is CI-safe
-#         and machine-portable.
+# Usage:  bash scripts/baseline.sh
+# Scope:  build, feature-matrix tests (default / no-default / all-features),
+#         fmt/clippy/doc, dependency-tree audit, package contents.
 set -u
 
 cd "$(dirname "$0")/.."
@@ -27,12 +27,12 @@ record() {
 
 run() {
     local name="$1"; shift
-    if "$@" >/tmp/baseline-0.5-$$.log 2>&1; then
+    if "$@" >/tmp/baseline-$$.log 2>&1; then
         record "$name" 0
     else
         record "$name" 1
         echo "      last log lines for $name:"
-        tail -4 "/tmp/baseline-0.5-$$.log" | sed 's/^/      /'
+        tail -4 "/tmp/baseline-$$.log" | sed 's/^/      /'
     fi
 }
 
@@ -40,32 +40,31 @@ echo "== proc-tree baseline on $(uname -srm), $(rustc --version) =="
 
 run "build"            cargo build
 run "test-default"     cargo test
-run "test-compat_0_5"  cargo test --features compat_0_5
+run "test-all-features" cargo test --features connector,replay,procf,print,serde
 run "test-no-default"  cargo test --no-default-features
 run "fmt"              cargo fmt --all -- --check
 run "clippy"           cargo clippy --all-targets -- -D warnings
-run "clippy-compat"    cargo clippy --all-targets --features compat_0_5 -- -D warnings
+run "clippy-all"       cargo clippy --all-targets --features connector,replay,procf,print,serde -- -D warnings
+run "clippy-none"      cargo clippy --all-targets --no-default-features -- -D warnings
 run "doc"              cargo doc --no-deps
-run "doc-compat"       cargo doc --no-deps --features compat_0_5
 
-# Core dependency tree must be empty under --no-default-features (ADR-002).
-# Only the shipped (non-dev) section is checked; dev-dependencies (bench/
-# test tooling) are excluded.
-cargo tree --no-default-features 2>&1 | sed '/\[dev-dependencies\]/,$d' >/tmp/baseline-0.5-$$.log
-if grep -Eq 'libc|serde|proc-connector|tokio|async' /tmp/baseline-0.5-$$.log; then
+# Core dependency tree under --no-default-features: foldhash is the only
+# shipped (non-dev) dependency.
+cargo tree --no-default-features 2>&1 | sed '/\[dev-dependencies\]/,$d' >/tmp/baseline-$$.log
+if grep -Eq 'libc|serde|proc-connector|tokio|async|serde_json' /tmp/baseline-$$.log; then
     record "core-dep-tree-clean" 1
 else
     record "core-dep-tree-clean" 0
 fi
 
 # Package contents: tests/ and CHANGELOG must be inside the published crate.
-if cargo package --allow-dirty --list >/tmp/baseline-0.5-$$.log 2>&1; then
-    if grep -q '^tests/' /tmp/baseline-0.5-$$.log; then
+if cargo package --allow-dirty --list >/tmp/baseline-$$.log 2>&1; then
+    if grep -q '^tests/' /tmp/baseline-$$.log; then
         record "package-includes-tests" 0
     else
         record "package-includes-tests" 1
     fi
-    if grep -q '^CHANGELOG.md' /tmp/baseline-0.5-$$.log; then
+    if grep -q '^CHANGELOG.md' /tmp/baseline-$$.log; then
         record "package-includes-changelog" 0
     else
         record "package-includes-changelog" 1
@@ -77,7 +76,7 @@ fi
 
 run "package-verify"   cargo package --allow-dirty
 
-rm -f "/tmp/baseline-0.5-$$.log"
+rm -f "/tmp/baseline-$$.log"
 
 echo
 echo "== summary: $PASS passed, $FAIL failed =="

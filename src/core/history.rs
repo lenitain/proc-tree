@@ -2,7 +2,7 @@
 //! never disabled by the user-visible history policy (SEM-23).
 
 use crate::core::ids::ProcessKey;
-use crate::core::input::SourceHandle;
+use crate::core::input::SourceId;
 
 /// User-visible history policy (SEM-23). Time/bytes-based limits are added
 /// only after RUN-04/09 memory measurement; `None` disables user-queryable
@@ -37,7 +37,7 @@ pub enum HistoryLookup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GapInterval {
-    pub source: SourceHandle,
+    pub source: SourceId,
     pub from: u64,
     pub to: u64,
 }
@@ -47,7 +47,7 @@ pub struct GapInterval {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ContinuityEpoch {
-    pub source: SourceHandle,
+    pub source: SourceId,
     pub epoch: u32,
 }
 

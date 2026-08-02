@@ -18,8 +18,6 @@ pub mod evidence;
 pub mod history;
 pub mod ids;
 pub mod input;
-#[cfg(feature = "compat_0_5")]
-pub mod migrate;
 pub mod output;
 pub mod query;
 pub mod status;
@@ -28,17 +26,17 @@ pub mod tracker;
 pub use batch::{BatchReport, CapacityKind, ReconcileReport, StopPolicy, StopReason};
 pub use bootstrap::{BootstrapBuilder, BootstrapError, BootstrapReport};
 pub use error::{Error, Result};
-pub use evidence::{IdentityEvidence, StartTicks, TaskKind};
+pub use evidence::{IdentityEvidence, StartTicks};
 pub use history::{ContinuityEpoch, GapInterval, HistoryLookup, HistoryPolicy};
 pub use ids::{DomainId, Generation, ProcessKey, SessionId, TaskKey, Tgid, Tid};
 pub use input::{
-    CaptureWindow, ClockDomain, Coverage, EntryState, EntryVisibility, Observation,
-    ObservationMeta, OrderDomain, PartialReason, ProcessMetadata, SnapshotEntry, SnapshotMeta,
-    SourceDescriptor, SourceHandle, SourceState, SourceStatus,
+    CaptureWindow, ClockDomain, Coverage, EntryState, EntryVisibility, EventMeta, ExitScope,
+    Granularity, LifecycleEvent, OrderDomain, PartialReason, ProcessMetadata, SnapshotEntry,
+    SnapshotMeta, SourceCapabilities, SourceHealth, SourceId,
 };
 pub use output::{
-    Ambiguity, ApplyOutcome, Boundary, ChangeCause, ChangeKind, ChangePayloadPolicy, InferenceRule,
-    PolicyReason, ProcessChange, RejectReason, RetireReason, TerminalSummary,
+    Ambiguity, ApplyOutcome, Boundary, ChangeCause, ChangeKind, InferenceRule, PolicyReason,
+    ProcessChange, RejectReason, RetireReason, TerminalSummary,
 };
 pub use query::{
     AncestorMode, ChainEnd, DescendantsReport, DescendantsScratch, OwnedProcess, ReadView,
@@ -54,7 +52,6 @@ pub use tracker::{OutcomeCounts, ProcessTracker, ProcessView, Tombstone};
 pub struct TrackerConfig {
     pub domain: DomainId,
     pub history: HistoryPolicy,
-    pub payload: ChangePayloadPolicy,
     /// Batch stop policy (E-03A): by default non-applied items are counted
     /// and processing continues.
     pub stop: StopPolicy,
@@ -65,7 +62,6 @@ impl Default for TrackerConfig {
         Self {
             domain: DomainId(1),
             history: HistoryPolicy::Count(16),
-            payload: ChangePayloadPolicy::Minimal,
             stop: StopPolicy::Continue,
         }
     }
@@ -80,26 +76,25 @@ mod tests {
 
     #[test]
     fn observation_size_bound() {
-        let size = std::mem::size_of::<Observation>();
+        let size = std::mem::size_of::<LifecycleEvent>();
         // Baseline for rustc 1.97 / x86_64: expected 96 bytes.
-        println!("size_of::<Observation>() = {size} B");
-        assert!(size <= 128, "Observation grew to {size} B");
+        println!("size_of::<LifecycleEvent>() = {size} B");
+        assert!(size <= 128, "LifecycleEvent grew to {size} B");
     }
 
     #[test]
     fn observation_is_string_free() {
         // C-07: numeric observations carry no heap strings; serialized
         // content is fully deterministic.
-        let meta = ObservationMeta {
-            source: SourceHandle(1),
+        let meta = EventMeta {
+            src: SourceId(1),
             epoch: 0,
             timestamp: Some(10),
             clock: ClockDomain::BootMonotonic,
             cursor: Some(3),
         };
-        let obs = Observation::Fork {
+        let obs = LifecycleEvent::Spawn {
             meta,
-            kind: TaskKind::Process,
             child_tid: Tid(5),
             child_tgid: Tgid(5),
             parent_tid: Tid(1),
@@ -110,9 +105,9 @@ mod tests {
         {
             let json = serde_json::to_string(&obs).expect("serialize");
             assert!(json.contains("1234"));
-            let back: Observation = serde_json::from_str(&json).expect("deserialize");
+            let back: LifecycleEvent = serde_json::from_str(&json).expect("deserialize");
             match back {
-                Observation::Fork { evidence, .. } => {
+                LifecycleEvent::Spawn { evidence, .. } => {
                     assert_eq!(evidence, IdentityEvidence::Strong(StartTicks(1234)));
                 }
                 _ => panic!("round-trip changed variant"),

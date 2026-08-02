@@ -1,6 +1,6 @@
 //! Polling-only monitor (I-19): periodic procf scans + reconcile.
 //!
-//! Run with: `cargo run --example polling_monitor --features adapter_procf`
+//! Run with: `cargo run --example polling_monitor --features procf`
 //!
 //! Between scans the tracker claims no event coverage: the example applies
 //! `note_point_in_time` after every reconcile (SEM-20) — authoritative at
@@ -8,14 +8,13 @@
 
 use std::time::Duration;
 
-use proc_tree::adapter_procf::{ProcScanConfig, scan};
+use proc_tree::procf::{ProcScanConfig, scan};
 use proc_tree::{BootstrapBuilder, Continuity, DomainId, HistoryPolicy, StopPolicy, TrackerConfig};
 
 fn main() {
     let config = TrackerConfig {
         domain: DomainId(1),
         history: HistoryPolicy::Count(64),
-        payload: proc_tree::ChangePayloadPolicy::Minimal,
         stop: StopPolicy::Continue,
     };
     let scan_config = ProcScanConfig {

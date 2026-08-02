@@ -21,7 +21,7 @@ fn build_tree(n: usize) -> ProcessTracker {
     t.reconcile_into(
         entries,
         &proc_tree::SnapshotMeta {
-            source: proc_tree::SourceHandle(1),
+            source: proc_tree::SourceId(1),
             epoch: 0,
             window: proc_tree::CaptureWindow {
                 from: Some(0),
