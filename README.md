@@ -33,7 +33,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-proc-tree = "0.7"   # default features: procf (polling) + print (pstree)
+proc-tree = "0.6"   # default features: procf (polling) + print (pstree)
 ```
 
 ### Requirements

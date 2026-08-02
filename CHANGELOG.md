@@ -5,10 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 0.7 (zero-compat redesign, in progress)
+## [0.6.0] - 2026-08-02 (zero-compat redesign)
 
 ### Added
 
+- **Generation-safe core**: `ProcessTracker` state machine with `ProcessKey`
+  `(domain, TGID, generation)` identity, per-generation lineage, tombstones
+  and a deterministic verdict for every input (SEMANTICS.md §11).
 - **Four orthogonal input protocols** (ADR-007): `LifecycleEvent`
   (Spawn/Exec/Exit/ParentObserved) via `apply_events`, `Snapshot` via
   `reconcile`, `ProcessMetadata` via `enrich`, `SourceHealth` via
@@ -16,21 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Source capability contract**: `register_source(SourceCapabilities) ->
   SourceId`; `IdentityEvidence` collapsed to Strong(StartTicks)/Weak;
   `TaskKind` removed.
-- **Feature layout**: `default = ["procf", "print"]`; `replay`, `connector`,
-  `serde` opt in.
-
-### Removed
-
-- `compat_0_5` feature, 0.5 legacy modules, lossy migration layer,
-  `ChangePayloadPolicy`, single-event apply, 0.5 tests and baselines.
-
-## [Unreleased] - 0.6 (in progress)
-
-### Added
-
-- **Generation-safe core**: `ProcessTracker` state machine with `ProcessKey`
-  `(domain, TGID, generation)` identity, per-generation lineage, tombstones
-  and a deterministic verdict for every input (SEMANTICS.md §11).
 - **Bootstrap**: atomic snapshot adoption via `BootstrapBuilder` with cursor
   fallback and best-effort acceptance.
 - **Batch APIs**: `apply_batch_into` / `try_apply_batch_into_no_grow` /
@@ -44,21 +32,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocation-freed owned snapshots for cross-thread hand-off.
 - **Concurrent wrapper**: `SharedProcessTracker` (RUN-15) — guard-bound read
   transactions, single-write-lock transactions, lock-outside bootstrap.
-- **Adapters**: `replay` (offline replay), `procf`
-  (`/proc` scanning with honest coverage + metadata enrichment),
-  `connector` (audit-style connector mapper); all default-off
-  features.
+- **Adapters**: `replay` (offline replay), `procf` (`/proc` scanning with
+  honest coverage + metadata enrichment), `read_cmdline`; feature layout
+  `default = ["procf", "print"]` with `replay`/`serde` opt in.
 - **Presentation**: pstree formatter (explicit-stack DFS), streaming JSON
-  (`json` feature), refreshable username resolver, comm search.
-- **Metadata**: `MetadataObserved`/`MetadataInvalidated` with zero-copy
-  borrowed access; the core stores only numeric UID.
+  (`print` feature), refreshable username resolver, comm search.
+- **Metadata**: zero-copy borrowed metadata access via the enrichment
+  protocol; the core stores only numeric UID.
 - **fuzz**: long deterministic random sequences diffed against the
   reference model (RUN-18) — caught and fixed a migrate-ordering bug.
 
 ### Changed
 
-- Breaking rewrite of the public API (see MIGRATION-0.5.md); the 0.5 API
-  survives behind the default-off `compat_0_5` feature until 1.0.
+- Breaking rewrite of the public API (see docs/API-0.6.md).
+- `IdentityEvidence` collapsed to Strong(StartTicks)/Weak; `Exit` carries
+  `scope: Task|Process`.
+
+### Removed
+
+- `compat_0_5` feature, 0.5 legacy modules, lossy migration layer,
+  `ChangePayloadPolicy`, single-event apply, 0.5 tests and baselines.
+- `connector` module (zero consumers; the proc-connector crate owns the
+  cn_proc mapping in fsmon).
 
 ## [0.5.0] - 2026-06-30
 
