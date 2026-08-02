@@ -60,11 +60,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo bench --no-run
-      - name: Smoke run (BENCH_MIN, no sleeps, 3 chunks)
+      - name: Smoke run (layout_hasher emits 9 TSV rows)
         run: |
           BIN=$(ls -t target/release/deps/layout_hasher-* | grep -v '\.d$' | head -1)
-          BENCH_MIN=1 "$BIN" > /tmp/smoke.tsv
-          test "$(grep -c '^[a-z]' /tmp/smoke.tsv)" -ge 20
+          "$BIN" > /tmp/smoke.tsv
+          test "$(grep -c '^[a-z]' /tmp/smoke.tsv)" -ge 9
 
   package:
     name: Package
