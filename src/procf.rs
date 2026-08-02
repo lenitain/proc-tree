@@ -215,6 +215,21 @@ pub fn read_metadata(proc_root: &std::path::Path, pid: u32) -> Option<crate::Pro
     })
 }
 
+/// Read and decode `/proc/PID/cmdline` (RUN-23, fsmon migration): argv is
+/// NUL-separated; joined with spaces. Returns `None` for empty/exited
+/// processes (kernel threads have no cmdline).
+pub fn read_cmdline(proc_root: &std::path::Path, pid: u32) -> Option<String> {
+    let raw = std::fs::read(proc_root.join(pid.to_string()).join("cmdline")).ok()?;
+    if raw.is_empty() {
+        return None;
+    }
+    let mut s = String::from_utf8_lossy(&raw).into_owned();
+    while s.ends_with('\0') {
+        s.pop();
+    }
+    Some(s.replace('\0', " "))
+}
+
 /// Compute the honest core coverage from a scan result (I-10): permission
 /// denials degrade to `Partial`.
 pub fn effective_coverage(config: &ProcScanConfig, result: &ScanResult) -> Coverage {

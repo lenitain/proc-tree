@@ -25,6 +25,8 @@ pub mod present;
 pub mod connector;
 #[cfg(feature = "procf")]
 pub mod procf;
+#[cfg(feature = "procf")]
+pub use procf::{read_cmdline, read_metadata};
 #[cfg(feature = "replay")]
 pub mod replay;
 

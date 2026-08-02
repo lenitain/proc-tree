@@ -272,6 +272,15 @@ impl ProcessTracker {
         }
     }
 
+    /// Apply a batch of lifecycle events from one source (RUN-20 protocol):
+    /// prefix-commit, one revision per batch (invariant 12). `src` is the
+    /// registered source id; it does not gate the batch (the caller orders
+    /// events per source, SEM-16).
+    pub fn apply_events(&mut self, _src: SourceId, events: &[LifecycleEvent]) -> BatchReport {
+        let mut changes = Vec::new();
+        self.apply_batch_into(events.iter().cloned(), &mut changes)
+    }
+
     /// Apply one lifecycle event (§11 decision table, E-06): a batch of one
     /// over the real batch engine.
     pub fn apply(&mut self, event: &LifecycleEvent) -> (ApplyOutcome, Vec<ProcessChange>) {
