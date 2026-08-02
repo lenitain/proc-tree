@@ -1,3 +1,5 @@
+#![cfg(feature = "compat_0_5")]
+
 //! Edge cases and error handling tests.
 
 use proc_tree::*;

@@ -1,0 +1,16 @@
+build_realistic_10k	39030	5694787	3.9	569.5
+insert_new_10k_ops	41001	4685467	4.1	468.5
+get_hit_100k_ops	300000	4300000	3.0	43.0
+get_miss_100k_ops	0	0	0.0	0.0
+children_of_mid_10k_ops	20000	200000	2.0	20.0
+children_of_leaf_10k_ops	20000	200000	2.0	20.0
+descendants_full_10k_ops	2001600	50217200	20016.0	502172.0
+chain_links_depth32_10k_ops	2010000	81960000	201.0	8196.0
+chain_json_depth32_1k_ops	207000	16260000	207.0	16260.0
+display_star_1k_ops	402100	20624400	4021.0	206244.0
+all_pids_10k_ops	10000	800000000	1.0	80000.0
+find_by_cmd_10k_ops	8000100	130001600	80001.0	1300016.0
+events_fork_10k_ops	0	0	0.0	0.0
+exit_no_children_10k_ops	14	210	0.0	0.0
+parse_entry_pid1_100_ops	1741	491688	17.4	4916.9
+# peak_rss_kb=10536

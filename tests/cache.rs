@@ -1,3 +1,5 @@
+#![cfg(feature = "compat_0_5")]
+
 //! Tests for resolve caching.
 
 use proc_tree::*;

@@ -9,11 +9,20 @@ Linux process tree — snapshot from /proc, incremental maintenance via fork/exe
 
 ## Overview
 
-**proc-tree** provides a unified interface for maintaining a Linux process tree with O(1) child lookups, incremental updates from process events, and ancestry chain queries. It supports both one-shot snapshots from `/proc` and real-time updates via fork/exec/exit events, with PID reuse detection and thread-safe storage.
+**proc-tree** provides a unified interface for maintaining a Linux process tree with O(1) child lookups, incremental updates from process events, and ancestry chain queries. It supports one-shot snapshots from `/proc` and incremental updates via fork/exec/exit events, with thread-safe storage.
+
+> **Status:** 0.6 is an in-progress rewrite towards a source-agnostic process
+> topology state machine (see `docs/LEARNING-INDEX.md` for the rewrite log, and
+> `docs/` for the full specification set: `SEMANTICS.md`, `ARCHITECTURE.md`, ADR-00x,
+> `MIGRATION-0.5.md`, `BASELINE-0.5.md`, `API-0.6.md`, `RELEASE-CHECKLIST.md`).
+> The 0.5 API below is preserved behind
+> the `compat_0_5` feature for migration. PID reuse detection and real-time
+> proc-connector event integration are *not* implemented in 0.5 — they are
+> targets of the 0.6 core.
 
 ### Why proc-tree?
 
-Unlike simple process listing tools that only show a point-in-time snapshot, **proc-tree** maintains an in-memory process tree that can be incrementally updated as processes fork, exec, and exit. This makes it ideal for tools that need to track process hierarchies over time, build ancestry chains, or find processes by name or user. The library's unified storage interface and zero-allocation iteration patterns make it suitable for high-performance system monitoring applications.
+Unlike simple process listing tools that only show a point-in-time snapshot, **proc-tree** maintains an in-memory process tree that can be incrementally updated as processes fork, exec, and exit. This makes it ideal for tools that need to track process hierarchies over time, build ancestry chains, or find processes by name or user.
 
 ## Usage
 
@@ -27,8 +36,9 @@ proc-tree = "0.5.0"
 ### Requirements
 
 - Linux with `/proc` filesystem
-- No special capabilities required for snapshot mode
-- `CAP_NET_ADMIN` for real-time event updates via proc-connector
+- No special capabilities required
+
+This crate is Linux-only and will fail to compile on other platforms.
 
 ### Quick start
 
@@ -91,17 +101,15 @@ for link in &links {
 }
 ```
 
-### Serde support
+### Serde support (0.5 compat)
 
-`serde` feature is enabled by default — `ProcessInfo` and `ProcessLink` support `Serialize`/`Deserialize`:
+The 0.5 API (`ProcessInfo`, `ProcessLink`) supports `Serialize`/`Deserialize`
+when the `compat_0_5` feature is enabled (it bundles serde, as 0.5 did):
 
 ```toml
 [dependencies]
-proc-tree = "0.5.0"
+proc-tree = { version = "0.6", features = ["compat_0_5"] }
 ```
 
-To disable:
-```toml
-[dependencies]
-proc-tree = { version = "0.5.0", default-features = false }
-```
+The 0.6 core itself has no default features and ships no serde/JSON in its
+default dependency tree.

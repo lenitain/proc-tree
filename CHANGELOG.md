@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 0.6 (in progress)
+
+### Added
+
+- **Generation-safe core**: `ProcessTracker` state machine with `ProcessKey`
+  `(domain, TGID, generation)` identity, per-generation lineage, tombstones
+  and a deterministic verdict for every input (SEMANTICS.md §11).
+- **Bootstrap**: atomic snapshot adoption via `BootstrapBuilder` with cursor
+  fallback and best-effort acceptance.
+- **Batch APIs**: `apply_batch_into` / `try_apply_batch_into_no_grow` /
+  `apply_fallible_batch_into` with `BatchReport`; capacity reservation makes
+  the hot path allocation-free (tested with a counting allocator).
+- **Reconcile**: three-stage snapshot merge (identity → edges → zombie sweep)
+  with a single revision commit and honest `ReconcileReport`.
+- **History**: `HistoryLookup` four-state retrieval, `history_lineage`,
+  `compact_history`, tombstone retention policies.
+- **ReadView / owned export**: zero-copy borrowed views and
+  allocation-freed owned snapshots for cross-thread hand-off.
+- **Concurrent wrapper**: `SharedProcessTracker` (RUN-15) — guard-bound read
+  transactions, single-write-lock transactions, lock-outside bootstrap.
+- **Adapters**: `adapter_replay` (offline replay), `adapter_procf`
+  (`/proc` scanning with honest coverage + metadata enrichment),
+  `adapter_connector` (audit-style connector mapper); all default-off
+  features.
+- **Presentation**: pstree formatter (explicit-stack DFS), streaming JSON
+  (`json` feature), refreshable username resolver, comm search.
+- **Metadata**: `MetadataObserved`/`MetadataInvalidated` with zero-copy
+  borrowed access; the core stores only numeric UID.
+- **fuzz**: long deterministic random sequences diffed against the
+  reference model (RUN-18) — caught and fixed a migrate-ordering bug.
+
+### Changed
+
+- Breaking rewrite of the public API (see MIGRATION-0.5.md); the 0.5 API
+  survives behind the default-off `compat_0_5` feature until 1.0.
+
 ## [0.5.0] - 2026-06-30
 
 ### Added

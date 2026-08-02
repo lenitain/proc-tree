@@ -1,3 +1,5 @@
+#![cfg(feature = "compat_0_5")]
+
 //! Tests for display/formatting: ProcessLink, display, build_chain_string.
 
 use proc_tree::*;

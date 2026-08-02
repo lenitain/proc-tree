@@ -1,3 +1,5 @@
+#![cfg(feature = "compat_0_5")]
+
 //! Tests for proc module: /proc reading functions.
 
 use proc_tree::*;

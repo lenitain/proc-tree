@@ -18,7 +18,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build
       - run: cargo test
-      - run: cargo test --features serde
+      - run: cargo test --features compat_0_5
+      - run: cargo test --no-default-features
 
   fmt:
     name: Format
@@ -40,3 +41,41 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features compat_0_5 -- -D warnings
+
+  baseline:
+    name: Baseline (RUN-00)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: bash scripts/baseline-0.5.sh
+
+  bench:
+    name: Bench (RUN-04 skeleton)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo bench --features compat_0_5 --no-run
+      - name: Smoke run (BENCH_MIN, no sleeps, 3 chunks)
+        run: |
+          BIN=$(ls -t target/release/deps/baseline_0_5-* | grep -v '\.d$' | head -1)
+          BENCH_MIN=1 "$BIN" > /tmp/smoke.tsv
+          test "$(grep -c '^[a-z]' /tmp/smoke.tsv)" -ge 20
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo package
+      - name: Assert packaged contents
+        run: |
+          cargo package --list > /tmp/pkg-list.txt
+          grep -q '^tests/' /tmp/pkg-list.txt
+          grep -q '^CHANGELOG.md' /tmp/pkg-list.txt

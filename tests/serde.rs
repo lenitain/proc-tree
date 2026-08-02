@@ -1,3 +1,5 @@
+#![cfg(feature = "compat_0_5")]
+
 //! Integration tests for serde feature.
 
 #![cfg(feature = "serde")]

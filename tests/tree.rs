@@ -1,3 +1,5 @@
+#![cfg(feature = "compat_0_5")]
+
 //! Tests for tree operations: snapshot, chain, descendants, siblings, find.
 
 use proc_tree::*;
