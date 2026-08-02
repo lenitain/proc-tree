@@ -42,6 +42,8 @@ proc-tree = "0.6"   # default features: procf (polling) + print (pstree)
   `procf` adapter does)
 - No special capabilities required
 
+This crate is Linux-only and will fail to compile on other platforms.
+
 ### Quick start (polling)
 
 ```rust

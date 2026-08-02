@@ -11,6 +11,13 @@
 //!
 //! Features: `default = ["procf", "print"]` — light std-only adapters on by
 //! default; `replay`, `serde` opt in.
+//!
+//! **Linux only.** Compilation on non-Linux platforms will fail with a
+//! clear error message.
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("proc-tree only supports Linux");
+
 pub mod core;
 
 // Concurrent read wrapper (RUN-15): std-only, outside the core.
