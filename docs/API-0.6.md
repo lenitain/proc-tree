@@ -29,12 +29,12 @@
   `apply_fallible_batch_into` `reconcile` `reconcile_into` `enrich`
   `report_health` `reserve` `view` `status` `revision` `counts`
   `current` `get` `live_count` `tombstone_count` `history_lookup` `history_get`
-  `history_lineage` `compact_history` `mark_ready` `note_best_effort`
+  `history_lineage` `lineage_chain` `compact_history` `mark_ready` `note_best_effort`
   `note_point_in_time` `republish` `invariant_errors`（D-07）
 - `BootstrapBuilder`：`new` `buffer` `build`
 - `SharedProcessTracker`（RUN-15）：`read`（guard-bound）写事务 + `bootstrap`
 - `ReadView`/`ProcessView`（RUN-13）：`current/get/children/ancestors/descendants/
-  descendant_of/export_owned/metadata/history_*`
+  descendant_of/export_owned/metadata/history_*` `lineage_chain`
 
 ## 适配器（feature，默认关）
 

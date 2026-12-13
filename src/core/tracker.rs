@@ -28,6 +28,7 @@ use crate::core::output::{
     Ambiguity, ApplyOutcome, Boundary, ChangeCause, ChangeKind, PolicyReason, ProcessChange,
     RetireReason, TerminalSummary,
 };
+use crate::core::query::ChainEnd;
 use crate::core::status::{
     Assurance, Continuity, EdgeProvenance, Initialization, StateStatus, TaskCoverage,
 };
@@ -481,7 +482,9 @@ impl ProcessTracker {
         if !self.seen.insert(SeenKey::of(&event)) {
             return ApplyOutcome::Duplicate;
         }
-        self.last_event_ts = self.last_event_ts.max(event.ts());
+        if let Some(ts) = event.timestamp() {
+            self.last_event_ts = self.last_event_ts.max(ts);
+        }
         let outcome = match event {
             LifecycleEvent::Spawn {
                 meta,
@@ -497,21 +500,23 @@ impl ProcessTracker {
                 child_tgid,
                 parent_tgid,
                 evidence,
-                event.ts(),
+                event.timestamp(),
                 changes,
             ),
             LifecycleEvent::Exec {
                 meta, tid, tgid, ..
-            } => self.apply_exec(meta.src, tid, tgid, event.ts(), changes),
+            } => self.apply_exec(meta.src, tid, tgid, event.timestamp(), changes),
             LifecycleEvent::Exit {
                 meta,
                 tid,
                 tgid,
                 scope,
             } => match scope {
-                ExitScope::Task => self.apply_task_exit(meta.src, tid, tgid, event.ts(), changes),
+                ExitScope::Task => {
+                    self.apply_task_exit(meta.src, tid, tgid, event.timestamp(), changes)
+                }
                 ExitScope::Process => {
-                    self.apply_process_exit(meta.src, tid, tgid, event.ts(), changes)
+                    self.apply_process_exit(meta.src, tid, tgid, event.timestamp(), changes)
                 }
             },
             LifecycleEvent::ParentObserved {
@@ -567,7 +572,6 @@ impl ProcessTracker {
 
     #[allow(clippy::too_many_arguments)] // event handle + child/parent pair + evidence + ts
     #[allow(clippy::ptr_arg)] // callers need the change buffer's capacity
-    #[allow(clippy::ptr_arg)] // callers need the change buffer's capacity
     fn apply_fork(
         &mut self,
         handle: SourceId,
@@ -575,7 +579,7 @@ impl ProcessTracker {
         child_tgid: Tgid,
         parent_tgid: Tgid,
         evidence: IdentityEvidence,
-        ts: u64,
+        ts: Option<u64>,
         changes: &mut Vec<ProcessChange>,
     ) -> ApplyOutcome {
         // The TID/TGID pair is authoritative: tid == tgid is a process
@@ -623,7 +627,7 @@ impl ProcessTracker {
                         true,
                         None,
                         parent_tgid,
-                        ts,
+                        ts.unwrap_or(0),
                         changes,
                     );
                     // A lone thread fork starts a provisional group with no
@@ -647,7 +651,7 @@ impl ProcessTracker {
                     _ => None,
                 },
                 parent_tgid,
-                ts,
+                ts.unwrap_or(0),
                 changes,
             );
         }
@@ -662,7 +666,7 @@ impl ProcessTracker {
                 key: tkey,
                 leader: is_process,
                 live: true,
-                born_ts: ts,
+                born_ts: ts.unwrap_or(0),
             });
             self.node_mut(key).known_tasks.push(tkey);
             if !is_process {
@@ -942,6 +946,56 @@ impl ProcessTracker {
         chain
     }
 
+    /// Walk the immutable creation lineage across live nodes and tombstones.
+    ///
+    /// Unlike `walk_ancestors(CreationLineage)`, a retired ancestor is not a
+    /// terminal boundary: its tombstone keeps the creation-parent link, so the
+    /// walk continues while history retention allows. The starting key may be
+    /// live or a retained tombstone; every visited generation is included in
+    /// child-to-ancestor order.
+    pub fn lineage_chain(&self, key: ProcessKey) -> (Vec<ProcessKey>, ChainEnd) {
+        let mut chain = Vec::new();
+        let mut visited = NodeSet::default();
+        let mut cur = Some(key);
+        while let Some(k) = cur {
+            if !visited.insert(k) {
+                return (chain, ChainEnd::Cycle);
+            }
+            chain.push(k);
+            let (parent, is_root) = if let Some(node) = self.nodes.get(&k).filter(|n| n.live) {
+                (node.lineage_parent, node.root)
+            } else if let Some(tombstone) = self.history_get(k) {
+                (tombstone.creation_parent, false)
+            } else {
+                return (chain, ChainEnd::Missing);
+            };
+            match parent {
+                Some(p) => {
+                    if self.nodes.get(&p).is_some_and(|n| n.live) || self.history_get(p).is_some() {
+                        cur = Some(p);
+                    } else {
+                        let end = match self.history_lookup(p.tgid) {
+                            HistoryLookup::HistoryPruned => ChainEnd::HistoryEvicted,
+                            _ => ChainEnd::Missing,
+                        };
+                        return (chain, end);
+                    }
+                }
+                None => {
+                    return (
+                        chain,
+                        if is_root {
+                            ChainEnd::Root
+                        } else {
+                            ChainEnd::Missing
+                        },
+                    );
+                }
+            }
+        }
+        (chain, ChainEnd::Missing)
+    }
+
     /// Explicit history compaction (G-05): trim tombstones to `retain`,
     /// recording pruned TGIDs for `HistoryPruned` lookups. Never touches
     /// live topology (invariant 10). Returns the number pruned.
@@ -965,7 +1019,7 @@ impl ProcessTracker {
         handle: SourceId,
         tid: Tid,
         _tgid: Tgid,
-        ts: u64,
+        ts: Option<u64>,
         changes: &mut Vec<ProcessChange>,
     ) -> ApplyOutcome {
         let Some((tkey, pkey)) = self.task_of(tid) else {
@@ -978,8 +1032,11 @@ impl ProcessTracker {
             return ApplyOutcome::IgnoredStale;
         }
         // SEM-17/invariant 7: an event older than the task's birth belongs
-        // to a previous generation, never the current one.
-        if ts < task.born_ts {
+        // to a previous generation, never the current one. An unknown time
+        // carries no ordering evidence, so it cannot be judged stale here.
+        if let Some(ts) = ts
+            && ts < task.born_ts
+        {
             return if self.has_retired_task(tid) {
                 ApplyOutcome::IgnoredStale
             } else {
@@ -1111,7 +1168,7 @@ impl ProcessTracker {
         handle: SourceId,
         tid: Tid,
         _tgid: Tgid,
-        ts: u64,
+        ts: Option<u64>,
         changes: &mut Vec<ProcessChange>,
     ) -> ApplyOutcome {
         let Some((tkey, pkey)) = self.task_of(tid) else {
@@ -1124,8 +1181,11 @@ impl ProcessTracker {
             return ApplyOutcome::IgnoredStale;
         }
         // SEM-17/invariant 7: an event older than the task's birth belongs
-        // to a previous generation, never the current one.
-        if ts < task.born_ts {
+        // to a previous generation, never the current one. An unknown time
+        // carries no ordering evidence, so it cannot be judged stale here.
+        if let Some(ts) = ts
+            && ts < task.born_ts
+        {
             return if self.has_retired_task(tid) {
                 ApplyOutcome::IgnoredStale
             } else {
@@ -1161,7 +1221,7 @@ impl ProcessTracker {
         handle: SourceId,
         _tid: Tid,
         tgid: Tgid,
-        ts: u64,
+        ts: Option<u64>,
         changes: &mut Vec<ProcessChange>,
     ) -> ApplyOutcome {
         match self.current.get(&tgid).copied() {
@@ -1170,8 +1230,11 @@ impl ProcessTracker {
                     return ApplyOutcome::Ambiguous(Ambiguity::UnknownTarget);
                 };
                 // SEM-17/invariant 7: an exit event older than the
-                // generation's birth is a late old-generation event.
-                if ts < node.born_ts {
+                // generation's birth is a late old-generation event. An
+                // unknown time carries no ordering evidence.
+                if let Some(ts) = ts
+                    && ts < node.born_ts
+                {
                     return if self.tombstones.iter().any(|t| t.tgid == tgid) {
                         ApplyOutcome::IgnoredStale
                     } else {
@@ -2286,14 +2349,14 @@ fn evidence_tag(evidence: &IdentityEvidence) -> u64 {
 }
 
 impl LifecycleEvent {
-    pub(crate) fn ts(&self) -> u64 {
+    pub(crate) fn timestamp(&self) -> Option<u64> {
         let meta: &EventMeta = match self {
             LifecycleEvent::Spawn { meta, .. }
             | LifecycleEvent::Exec { meta, .. }
             | LifecycleEvent::Exit { meta, .. }
             | LifecycleEvent::ParentObserved { meta, .. } => meta,
         };
-        meta.timestamp.unwrap_or(0)
+        meta.timestamp
     }
 }
 
@@ -2727,6 +2790,72 @@ mod tests {
         assert_eq!(lineage[0], key200);
         assert_eq!(lineage[1].tgid, Tgid(100));
         assert_eq!(lineage[2].tgid, Tgid(1));
+    }
+
+    #[test]
+    fn lineage_chain_crosses_a_retired_parent() {
+        let mut t = ProcessTracker::new(TrackerConfig {
+            domain: DomainId(1),
+            history: HistoryPolicy::Count(16),
+            stop: StopPolicy::Continue,
+        });
+        t.apply(&fork_parented(1, 10, 1, 0));
+        t.apply(&fork_parented(2, 11, 100, 1));
+        t.apply(&fork_parented(3, 12, 200, 100));
+        let root = self::key_of(&t, 1);
+        let parent = self::key_of(&t, 100);
+        let child = self::key_of(&t, 200);
+        // The parent exits while the child stays live: its tombstone keeps
+        // the creation-parent edge, so the child's lineage still reaches both.
+        t.apply(&process_exit_obs(4, 13, 100));
+        let (chain, end) = t.lineage_chain(child);
+        assert_eq!(chain, vec![child, parent, root]);
+        assert_eq!(end, ChainEnd::Root);
+    }
+
+    #[test]
+    fn lineage_chain_stops_when_a_parent_tombstone_is_evicted() {
+        let mut t = ProcessTracker::new(TrackerConfig {
+            domain: DomainId(1),
+            history: HistoryPolicy::Count(1),
+            stop: StopPolicy::Continue,
+        });
+        t.apply(&fork_parented(1, 10, 1, 0));
+        t.apply(&fork_parented(2, 11, 100, 1));
+        t.apply(&fork_parented(3, 12, 200, 100));
+        let child = self::key_of(&t, 200);
+        t.apply(&process_exit_obs(4, 13, 100));
+        // Push the parent's tombstone out of the Count(1) budget.
+        t.apply(&fork_parented(5, 14, 300, 1));
+        t.apply(&process_exit_obs(6, 15, 300));
+        let (chain, end) = t.lineage_chain(child);
+        assert_eq!(chain, vec![child]);
+        assert_eq!(end, ChainEnd::HistoryEvicted);
+    }
+
+    #[test]
+    fn unknown_exit_timestamp_does_not_make_the_event_stale() {
+        let mut t = tracker();
+        t.apply(&fork_parented(1, 10, 100, 1));
+        let exit = LifecycleEvent::Exit {
+            scope: ExitScope::Process,
+            meta: EventMeta {
+                src: SourceId(1),
+                epoch: 0,
+                timestamp: None,
+                clock: ClockDomain::BootMonotonic,
+                cursor: Some(2),
+            },
+            tid: Tid(100),
+            tgid: Tgid(100),
+        };
+        let (outcome, _) = t.apply(&exit);
+        assert_eq!(outcome, ApplyOutcome::Applied);
+        assert_eq!(t.current(Tgid(100)), None);
+        assert!(matches!(
+            t.history_lookup(Tgid(100)),
+            HistoryLookup::KnownExited(_)
+        ));
     }
 
     #[test]

@@ -273,6 +273,13 @@ impl<'a> ReadView<'a> {
         self.tracker.history_lineage(key)
     }
 
+    /// Walk the immutable creation lineage across live nodes and retained
+    /// tombstones, including the starting generation. See
+    /// [`ProcessTracker::lineage_chain`].
+    pub fn lineage_chain(&self, key: ProcessKey) -> (Vec<ProcessKey>, ChainEnd) {
+        self.tracker.lineage_chain(key)
+    }
+
     /// Explicit owned export (H-10): numeric/edge copy, no strings in v1.
     pub fn export_owned(&self, key: ProcessKey) -> Option<OwnedProcess> {
         let view = self.tracker.get(key)?;

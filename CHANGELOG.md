@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Cross-tombstone lineage query**: `ProcessTracker::lineage_chain` and
+  `ReadView::lineage_chain` walk the immutable creation lineage through live
+  nodes and retained tombstones. A retired ancestor is no longer a terminal
+  boundary, so a live child can still reach grandparents whose generations have
+  exited.
+
+### Fixed
+
+- **Unknown timestamps no longer compare as epoch zero**. `EventMeta.timestamp:
+  None` now carries no ordering evidence: exec/exit age checks are skipped, and
+  the snapshot replay barrier keeps the observation on the best-effort side.
+  Previously `None` collapsed to `0`, which made a valid exit event look older
+  than the generation's birth and left the process live.
+
 ## [0.6.0] - 2026-08-02 (zero-compat redesign)
 
 ### Added

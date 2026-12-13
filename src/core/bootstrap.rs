@@ -110,7 +110,9 @@ impl BootstrapBuilder {
             std::collections::HashMap::new();
         for obs in self.buffered {
             let inside = match barrier {
-                Some(to) => obs.ts() <= to,
+                // An unknown time cannot prove the observation is after the
+                // barrier, so keep it on the best-effort side.
+                Some(to) => obs.timestamp().is_none_or(|ts| ts <= to),
                 None => {
                     best_effort = true;
                     true
