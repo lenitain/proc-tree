@@ -15,13 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boundary, so a live child can still reach grandparents whose generations have
   exited.
 
+### Changed
+
+- **Documentation set**: replaced the RUN/ADR planning notes with
+  [SPEC](SPEC.md), [INSTALL](INSTALL.md),
+  [DESIGN](DESIGN.md), and [PROTOCOL](PROTOCOL.md). The planning
+  notes were reference material and are no longer part of the repository.
+  `docs/` is now included in the published package.
+
 ### Fixed
 
 - **Unknown timestamps no longer compare as epoch zero**. `EventMeta.timestamp:
   None` now carries no ordering evidence: exec/exit age checks are skipped, and
-  the snapshot replay barrier keeps the observation on the best-effort side.
-  Previously `None` collapsed to `0`, which made a valid exit event look older
-  than the generation's birth and left the process live.
+  the snapshot replay barrier replays the observation instead of treating it as
+  past the barrier. Previously `None` collapsed to `0`, which made a valid exit
+  event look older than the generation's birth and left the process live.
 
 ## [0.6.0] - 2026-08-02 (zero-compat redesign)
 
@@ -29,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Generation-safe core**: `ProcessTracker` state machine with `ProcessKey`
   `(domain, TGID, generation)` identity, per-generation lineage, tombstones
-  and a deterministic verdict for every input (SEMANTICS.md §11).
+  and a deterministic verdict for every input (see
+  [PROTOCOL](PROTOCOL.md#output-records)).
 - **Four orthogonal input protocols** (ADR-007): `LifecycleEvent`
   (Spawn/Exec/Exit/ParentObserved) via `apply_events`, `Snapshot` via
   `reconcile`, `ProcessMetadata` via `enrich`, `SourceHealth` via
@@ -62,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Breaking rewrite of the public API (see docs/API-0.6.md).
+- Breaking rewrite of the public API (see [PROTOCOL](PROTOCOL.md)).
 - `IdentityEvidence` collapsed to Strong(StartTicks)/Weak; `Exit` carries
   `scope: Task|Process`.
 

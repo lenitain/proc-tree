@@ -78,4 +78,4 @@ jobs:
         run: |
           cargo package --list > /tmp/pkg-list.txt
           grep -q '^tests/' /tmp/pkg-list.txt
-          grep -q '^CHANGELOG.md' /tmp/pkg-list.txt
+          grep -q '^docs/CHANGELOG.md' /tmp/pkg-list.txt

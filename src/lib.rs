@@ -26,7 +26,7 @@ pub mod shared;
 pub use crate::shared::{SharedProcessTracker, TrackerRead};
 
 // Presentation layer (RUN-16): pstree/username/search (std), JSON behind
-// the `json` feature.
+// the `print` feature.
 pub mod present;
 
 // Source adapters (RUN-14): feature-gated, never required by the core.

@@ -7,9 +7,8 @@
 //! must never leak through this module (SEM-05).
 //!
 //! Serialization: all stable boundary types derive serde behind the `serde`
-//! feature; `default = []` keeps the dependency tree empty (ADR-002).
-//! The lossy 0.5 `ProcEvent` migration (`migrate`, feature `compat_0_5`)
-//! is documented in its own module.
+//! feature; `foldhash` is the only non-optional dependency. Adapter modules
+//! are feature-gated and never required by the core (`procf`, `replay`).
 
 pub mod batch;
 pub mod bootstrap;

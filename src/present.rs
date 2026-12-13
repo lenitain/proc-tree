@@ -5,7 +5,7 @@
 //!
 //! - pstree: explicit-stack DFS straight into `fmt::Write` (J-04); no
 //!   recursive subtree strings, no intermediate forest.
-//! - JSON (`json` feature, J-03): streaming `Serialize`-free writer; no
+//! - JSON (`print` feature, J-03): streaming `Serialize`-free writer; no
 //!   `Vec<OwnedProcess>` in between.
 //! - username: resolver is separate and refreshable (J-06); the core only
 //!   ever stores numeric UID.

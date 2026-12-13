@@ -57,14 +57,14 @@ else
     record "core-dep-tree-clean" 0
 fi
 
-# Package contents: tests/ and CHANGELOG must be inside the published crate.
+# Package contents: tests/ and docs/CHANGELOG must be inside the published crate.
 if cargo package --allow-dirty --list >/tmp/baseline-$$.log 2>&1; then
     if grep -q '^tests/' /tmp/baseline-$$.log; then
         record "package-includes-tests" 0
     else
         record "package-includes-tests" 1
     fi
-    if grep -q '^CHANGELOG.md' /tmp/baseline-$$.log; then
+    if grep -q '^docs/CHANGELOG.md' /tmp/baseline-$$.log; then
         record "package-includes-changelog" 0
     else
         record "package-includes-changelog" 1
