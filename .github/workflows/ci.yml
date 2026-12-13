@@ -62,8 +62,7 @@ jobs:
       - run: cargo bench --no-run
       - name: Smoke run (layout_hasher emits 9 TSV rows)
         run: |
-          BIN=$(ls -t target/release/deps/layout_hasher-* | grep -v '\.d$' | head -1)
-          BENCH_MIN=1 "$BIN" > /tmp/smoke.tsv
+          BENCH_MIN=1 cargo bench --bench layout_hasher > /tmp/smoke.tsv
           test "$(grep -c '^[a-z]' /tmp/smoke.tsv)" -ge 3
 
   package:

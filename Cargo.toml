@@ -1,6 +1,6 @@
 [package]
 name = "proc-tree"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -27,12 +27,9 @@ path = "src/lib.rs"
 
 [features]
 default = ["procf", "print"]
-# 轻量适配器（std-only）默认开：开箱即用（spec RUN-22）。
 procf = []
 print = []
-# 离线回放：生命周期事件的序列化能力（格式 crate 按需添加）。
 replay = ["serde"]
-# 核心 owned 类型的序列化（spec RUN-20：replay 依赖它）。
 serde = ["dep:serde"]
 
 [dependencies]

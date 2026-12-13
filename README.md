@@ -47,7 +47,7 @@ println!(
 
 ## Status
 
-0.6.0 is a zero-compatibility rewrite of the 0.5 API. It requires Linux and Rust 1.85 (edition 2024); non-Linux builds fail with `compile_error!("proc-tree only supports Linux")`. The shipped adapters are `procf` polling and `replay`; there is no connector feature in this release.
+0.6.x is a zero-compatibility rewrite of the 0.5 API. It requires Linux and Rust 1.85 (edition 2024); non-Linux builds fail with `compile_error!("proc-tree only supports Linux")`. The shipped adapters are `procf` polling and `replay`; there is no connector feature in this release.
 
 ## Documentation
 
